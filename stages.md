@@ -30,21 +30,49 @@ flowchart LR
   server --> crypto[Session keys]
 ```
 
-### Layout
+### Repository layout
 
-Create this package when implementation starts. Do not add it before Stage 1.
+Source lives under `SRC`. `SRC/main.py` is the only entry point. It chooses server or client, and it forwards `--host`, `--port`, and `--gui` to the package. The default client is the command line.
 
-| Path | Role |
-| --- | --- |
-| `classchat/protocol.py` | Frame and parse length-prefixed JSON |
-| `classchat/server.py` | Accept loop and one thread per client |
-| `classchat/client_core.py` | Connect, handshake, send, and receive |
-| `classchat/cli.py` | stdin and the socket via `selectors` (`select`) |
-| `classchat/gui.py` | Presentation only |
-| `classchat/crypto.py` | Bonus session crypto |
-| `requirements.txt` | The crypto library only |
+```text
+413-Networking-Semester-Project/
+├── README.md
+├── stages.md
+├── requirements.txt
+├── Docs/
+│   ├── Networking Semester Project Instruction.pdf
+│   └── Sample Report.pdf
+└── SRC/
+    ├── main.py
+    └── classchat/
+        ├── __init__.py
+        ├── protocol.py
+        ├── server.py
+        ├── client_core.py
+        ├── cli.py
+        ├── gui.py
+        └── crypto.py
+```
+
+| Path | Role | When it appears |
+| --- | --- | --- |
+| `README.md` | Intent now; how to run once the commands exist | Present |
+| `stages.md` | This build plan | Present |
+| `Docs/Networking Semester Project Instruction.pdf` | Assignment | Present |
+| `Docs/Sample Report.pdf` | Shape of the later technical report | Present |
+| `SRC/main.py` | Entry point for the server and the client | Present (wire it up in Stage 1) |
+| `SRC/classchat/__init__.py` | Marks the package | Stage 1 |
+| `SRC/classchat/protocol.py` | Frame and parse length-prefixed JSON | Stage 1 |
+| `SRC/classchat/server.py` | Accept loop and one thread per client | Stage 1 |
+| `SRC/classchat/client_core.py` | Connect, handshake, send, and receive | Stage 1 |
+| `SRC/classchat/cli.py` | stdin and the socket via `selectors` (`select`) | Stage 1, multiplexing in Stage 2 |
+| `SRC/classchat/gui.py` | Presentation only | Stage 5 |
+| `SRC/classchat/crypto.py` | Bonus session crypto | Bonus D |
+| `requirements.txt` | The `cryptography` library only | Bonus D |
 
 The GUI uses tkinter, which ships with Python on Windows and needs no install step. PyQt5, used in the sample report, is not the plan. `gui.py` must not own protocol logic, routing, or crypto. It calls `client_core` and draws the result.
+
+The technical report and its screenshots are added under `Docs` when the stages you submit are working. They are not part of the source tree above.
 
 ### Server concurrency
 
