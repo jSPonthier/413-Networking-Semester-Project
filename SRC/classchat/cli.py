@@ -9,9 +9,11 @@ import sys
 import threading
 
 from .client_core import (
+    IncomingFiles,
     connect,
     recv_ready,
     receive,
+    send_file,
     send_group_add,
     send_group_create,
     send_group_leave,
@@ -19,7 +21,7 @@ from .client_core import (
     send_register,
     send_text,
 )
-from .protocol import ACK, DIRECT, GROUP, MessageReader, ProtocolError
+from .protocol import ACK, DIRECT, FILE, GROUP, MessageReader, ProtocolError
 
 
 def run(host: str, port: int, gui: bool = False) -> None:
@@ -82,6 +84,7 @@ def _select_loop(sock: socket.socket, username: str) -> None:
     pump.start()
     selector = selectors.DefaultSelector()
     reader = MessageReader()
+    files = IncomingFiles()
     pending = bytearray()
     encoding = sys.stdin.encoding or "utf-8"
     try:
@@ -95,7 +98,7 @@ def _select_loop(sock: socket.socket, username: str) -> None:
                     if messages is None:
                         return
                     for message in messages:
-                        _print_message(message)
+                        _deliver(files, message)
                 else:
                     chunk = local.recv(4096)
                     if chunk:
@@ -163,6 +166,9 @@ def _handle_line(sock: socket.socket, username: str, line: str) -> None:
     if head == "/group":
         _send_slash_group(sock, username, line)
         return
+    if head == "/file":
+        _send_file_command(sock, username, line)
+        return
     receiver, text = _split_command(line)
     if receiver is None or text is None:
         print("usage: receiver message", flush=True)
@@ -193,6 +199,35 @@ def _send_slash_group(sock: socket.socket, username: str, line: str) -> None:
     print("usage: /group create NAME", flush=True)
     print("usage: /group add NAME MEMBER", flush=True)
     print("usage: /group leave NAME", flush=True)
+
+
+def _send_file_command(sock: socket.socket, username: str, line: str) -> None:
+    """``/file Bob C:\\homework\\notes.txt`` sends that file to Bob."""
+    parts = line.split(maxsplit=2)
+    if len(parts) < 3 or parts[1] == "" or parts[2] == "":
+        print("usage: /file RECEIVER PATH", flush=True)
+        return
+    try:
+        send_file(sock, username, parts[1], parts[2])
+    except (ValueError, FileNotFoundError) as exc:
+        print(exc, flush=True)
+
+
+def _deliver(files: IncomingFiles, message: dict) -> None:
+    if message.get("type") == FILE:
+        _accept_file(files, message)
+        return
+    _print_message(message)
+
+
+def _accept_file(files: IncomingFiles, message: dict) -> None:
+    try:
+        path = files.add(message)
+    except ValueError as exc:
+        print(exc, flush=True)
+        return
+    if path is not None:
+        print(f"file arrived: {path.as_posix()}", flush=True)
 
 
 def _split_command(line: str) -> tuple[str, str] | tuple[None, None]:

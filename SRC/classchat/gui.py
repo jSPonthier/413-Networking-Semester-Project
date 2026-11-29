@@ -5,11 +5,14 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import scrolledtext, ttk
+from pathlib import Path
+from tkinter import filedialog, scrolledtext, ttk
 
 from .client_core import (
+    IncomingFiles,
     connect,
     receive,
+    send_file,
     send_group_add,
     send_group_create,
     send_group_leave,
@@ -17,7 +20,7 @@ from .client_core import (
     send_register,
     send_text,
 )
-from .protocol import ACK, DIRECT, ERROR, GROUP, ProtocolError
+from .protocol import ACK, DIRECT, ERROR, FILE, GROUP, ProtocolError
 from .server import add_log_listener, online_names, serve
 
 
@@ -35,6 +38,8 @@ class ClientApp:
         self._after_id: str | None = None
         self.events: queue.Queue = queue.Queue()
         self._group_windows: dict[str, _GroupWindow] = {}
+        self._files = IncomingFiles()
+        self._send_lock = threading.Lock()
 
         root.title("ClassChat")
         root.geometry("640x480")
@@ -76,6 +81,8 @@ class ClientApp:
         self.message_entry.bind("<Return>", self._send_event)
         self.send_button = ttk.Button(message_row, text="Send", command=self.send)
         self.send_button.pack(side="left")
+        self.file_button = ttk.Button(message_row, text="File", command=self.choose_file)
+        self.file_button.pack(side="left", padx=(6, 0))
         self._set_chat_enabled(False)
         self._drain()
 
@@ -101,7 +108,8 @@ class ClientApp:
             self.status_var.set("Enter a receiver and a message.")
             return
         try:
-            send_text(self.sock, self.username, receiver, text)
+            with self._send_lock:
+                send_text(self.sock, self.username, receiver, text)
         except OSError as exc:
             self.status_var.set(str(exc))
             return
@@ -116,9 +124,27 @@ class ClientApp:
             self.status_var.set("group name must be one word")
             return
         try:
-            send_group_create(self.sock, self.username, group)
+            with self._send_lock:
+                send_group_create(self.sock, self.username, group)
         except OSError as exc:
             self.status_var.set(str(exc))
+
+    def choose_file(self) -> None:
+        if self.sock is None or not self._receiving:
+            return
+        receiver = self.recipient_var.get().strip()
+        if receiver == "":
+            self.status_var.set("Choose a recipient first.")
+            return
+        path = filedialog.askopenfilename(parent=self.root)
+        if not path:
+            return
+        threading.Thread(
+            target=self._send_file_worker,
+            args=(receiver, path),
+            name="file",
+            daemon=True,
+        ).start()
 
     def close(self) -> None:
         if self._after_id is not None:
@@ -175,6 +201,8 @@ class ClientApp:
                 self.status_var.set(payload)
             elif kind == "incoming":
                 self._on_incoming(payload)
+            elif kind == "file_status":
+                self.status_var.set(payload)
             elif kind == "closed":
                 self._receiving = False
                 self._set_chat_enabled(False)
@@ -202,7 +230,34 @@ class ClientApp:
         if message.get("type") == GROUP:
             self._on_group(message)
             return
+        if message.get("type") == FILE:
+            self._on_file(message)
+            return
         self._append(_format_incoming(message))
+
+    def _on_file(self, message: dict) -> None:
+        try:
+            path = self._files.add(message)
+        except ValueError as exc:
+            self.status_var.set(str(exc))
+            return
+        if path is None:
+            return
+        line = f"file arrived: {path.as_posix()}"
+        self._append(line)
+        self.status_var.set(line)
+
+    def _send_file_worker(self, receiver: str, path: str) -> None:
+        try:
+            with self._send_lock:
+                sock = self.sock
+                if sock is None:
+                    raise OSError("disconnected")
+                send_file(sock, self.username, receiver, path)
+        except (ValueError, OSError) as exc:
+            self.events.put(("file_status", str(exc)))
+            return
+        self.events.put(("file_status", f"sent {Path(path).name} to {receiver}"))
 
     def _on_group(self, message: dict) -> None:
         group = message.get("group", "")
@@ -236,7 +291,8 @@ class ClientApp:
         if self.sock is None or not self._receiving:
             return
         try:
-            send_group_add(self.sock, self.username, group, member)
+            with self._send_lock:
+                send_group_add(self.sock, self.username, group, member)
         except OSError as exc:
             self.status_var.set(str(exc))
 
@@ -244,7 +300,8 @@ class ClientApp:
         if self.sock is None or not self._receiving:
             return
         try:
-            send_group_leave(self.sock, self.username, group)
+            with self._send_lock:
+                send_group_leave(self.sock, self.username, group)
         except OSError as exc:
             self.status_var.set(str(exc))
 
@@ -252,7 +309,8 @@ class ClientApp:
         if self.sock is None or not self._receiving:
             return
         try:
-            send_group_send(self.sock, self.username, group, text)
+            with self._send_lock:
+                send_group_send(self.sock, self.username, group, text)
         except OSError as exc:
             self.status_var.set(str(exc))
 
@@ -263,6 +321,7 @@ class ClientApp:
         self.send_button.configure(state=state)
         self.group_entry.configure(state=state)
         self.create_button.configure(state=state)
+        self.file_button.configure(state=state)
 
     def _append(self, line: str) -> None:
         self.transcript.configure(state="normal")

@@ -21,3 +21,6 @@ dist/
 
 # Local environment
 .env
+
+# Files written by a file transfer
+received/

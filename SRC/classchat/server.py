@@ -6,11 +6,14 @@ import socket
 import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 
+from .client_core import MAX_FILE_BYTES
 from .protocol import (
     ACK,
     DIRECT,
     ERROR,
+    FILE,
     GROUP,
     REGISTER,
     ProtocolError,
@@ -135,6 +138,8 @@ def _handle_client(conn: socket.socket, address: tuple) -> None:
                 _handle_register(conn, message)
             elif message.get("type") == GROUP:
                 _group(conn, message)
+            elif message.get("type") == FILE:
+                _file(conn, message)
             else:
                 _relay(conn, message)
     except (ProtocolError, ConnectionError, OSError):
@@ -423,6 +428,72 @@ def _one_word(value: object) -> str | None:
     if name == "" or any(character.isspace() for character in name):
         return None
     return name
+
+
+def _file(conn: socket.socket, message: dict) -> None:
+    """Forward one file chunk. An offline receiver is an error and is not stored."""
+    origin = _client_of(conn)
+    if origin is None or origin.username is None:
+        return
+    sender = origin.username
+    receiver = message.get("receiver", "")
+    if not isinstance(receiver, str) or receiver.strip() == "":
+        _send(origin, _error("receiver is blank"))
+        _log(f"{sender} to (blank) file failed")
+        return
+    receiver = receiver.strip()
+    filename = _safe_filename(message.get("filename"))
+    size = _usable_int(message.get("size"))
+    index = _usable_int(message.get("index"))
+    count = _usable_int(message.get("count"))
+    if (
+        filename is None
+        or size is None
+        or index is None
+        or count is None
+        or size < 0
+        or count < 1
+        or index < 0
+        or index >= count
+    ):
+        _send(origin, _error("bad file chunk"))
+        return
+    if size > MAX_FILE_BYTES:
+        _send(origin, _error("file is larger than 4 MiB"))
+        return
+    with _clients_lock:
+        target = _by_name.get(receiver)
+    if target is None:
+        _send(origin, _error("receiver is not online"))
+        _log(f"{sender} to {receiver} file failed")
+        return
+    try:
+        _send(target, message)
+    except OSError:
+        _log(f"{sender} to {receiver} file failed")
+        _send(origin, _error("receiver is not online"))
+        return
+    if index == 0:
+        _log(f"{sender} to {receiver} file {filename} {size}")
+
+
+def _safe_filename(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if name in ("", ".", ".."):
+        return None
+    if "/" in name or "\\" in name or ".." in name:
+        return None
+    if Path(name).name != name:
+        return None
+    return name
+
+
+def _usable_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
 
 
 def _relay(conn: socket.socket, message: dict) -> None:

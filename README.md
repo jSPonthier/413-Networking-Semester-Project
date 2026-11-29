@@ -42,4 +42,10 @@ A line that starts with `#` sends to a group. The sender sees it too, in a trans
 
 The server log shows `Alice created group networking` and `Alice to group networking`. Bob's client prints `[networking] Alice: hello there`.
 
+`/file` sends a file to one online user. The receiver writes it under `received/` and prints the path that was written. A second file with the same name is saved beside the first, not over it. The server log names the sender, receiver, filename, and size, and does not include the file bytes. A file larger than 4 MiB is refused, and a file for someone who is offline is not stored. The File button on the window uses the To field and the same send path.
+
+```text
+/file Bob C:\homework\notes.txt
+```
+
 Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.
