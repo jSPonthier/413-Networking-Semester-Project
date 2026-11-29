@@ -7,33 +7,78 @@ CMPS 413 semester project.
 
 ClassChat is a Python TCP chat system for a class. Students and the instructor connect to one server, and the server forwards the conversation. Clients do not connect to each other directly.
 
-The work is staged in [stages.md](Stages/stages.md). The required path is a command-line client and a threaded server: connect, send and receive at the same time with `select`, support many clients, and relay a JSON message from one named user to another. The command line is the default and is where I/O multiplexing is demonstrated.
+The build plan is [Docs/Stages/stages.md](Docs/Stages/stages.md). The command-line client is the default and is where I/O multiplexing is demonstrated. A tkinter window uses the same protocol, so a command-line user and a window user can chat with each other. Group chat, file transfer, offline delivery, and encrypted sessions are on that same path.
 
-A tkinter GUI uses the same protocol, so a command-line user and a GUI user can chat with each other. Bonus work on that same path adds group chat, file transfer, delivery of messages that arrived while someone was offline, and encrypted sessions.
+What is still required before the project can be graded is written in [Docs/Stages/Remaining work.md](Docs/Stages/Remaining%20work.md).
 
-## How to run
+## Requirements
 
-Start the server in one terminal, then the client in another, from the repository root:
+Python 3.8 or newer. Windows needs that version because the command-line client uses `socket.socketpair`. tkinter ships with the Windows Python installer. The only package to install is `cryptography`.
+
+From the repository root:
+
+```text
+python -m pip install -r requirements.txt
+```
+
+Every command below is run from the repository root. `SRC/main.py` is the only entry point. `--host` and `--port` are required. The port must be an integer from 1 through 65535.
+
+## Start the server
+
+One server, then one client process per person. Use the same port in every command.
+
+Command-line server. Leave this terminal open. Stop it with Ctrl+C.
 
 ```text
 python SRC/main.py server --host 0.0.0.0 --port 5050
-python SRC/main.py client --host 127.0.0.1 --port 5050
+```
+
+The log prints `listening on 0.0.0.0:5050`, then a line for each join, leave, and routed message.
+
+Server window. The log is on the left and the online names are on the right. Close the window to stop it.
+
+```text
 python SRC/main.py server --host 0.0.0.0 --port 5050 --gui
+```
+
+A second server cannot bind that port while the first one is running.
+
+On another computer, point the client at this machine's address instead of `127.0.0.1`. The server host stays `0.0.0.0` so it accepts that connection. The Windows firewall has to allow inbound TCP on the chosen port.
+
+## Start a client
+
+Command-line client:
+
+```text
+python SRC/main.py client --host 127.0.0.1 --port 5050
+```
+
+Windowed client:
+
+```text
 python SRC/main.py client --host 127.0.0.1 --port 5050 --gui
 ```
 
-A line names a receiver and a message, and the server forwards that message. Start one server, then a client in each terminal. At `username:` type a one-word name. Then type a receiver and a message:
+Open one client per person. A command-line client and a windowed client can be used at the same time.
+
+### Command-line client
+
+At `username:` type a one-word name. The server answers `registered` when the name is free among the people who are online. A name with a space is rejected. A name someone else is using right now is rejected, and the prompt asks again. When that person disconnects, the name can be used.
+
+After `receiver message:` each line is one action. A blank line quits and is not sent. The client waits in `select` until the keyboard or the server has something to do, so a message can arrive while you are typing. `select` is the multiplexing call on Windows.
+
+Direct message. The first word is the receiver. The rest of the line is the text.
 
 ```text
 username: Alice
 Bob Hi, do you know how TCP works?
 ```
 
-Bob's client prints that message. An unknown name prints an error on Alice's client. The server log shows `sender to receiver` both when the message is delivered and when it is not. `--gui` opens the same register and direct-message behavior in a window, and the server window shows that log and the online names. Without `--gui`, the client stays in the terminal and waits in `select`. `epoll` is not available on Windows.
+Bob's client prints `Alice: Hi, do you know how TCP works?`. The server log prints `Alice to Bob`.
 
-A line that starts with `#` sends to a group. The sender sees it too, in a transcript labeled with the group name. The GUI Create button opens a window for that group; Add, Leave, and Send on the window use the same messages. A member who is offline receives that group message at their next register. Groups last only until the server process stops.
+A message to a username that is not online is kept in server memory. Alice's client prints `stored for Bob`, and the server log prints `Alice to Bob stored`. Bob receives it on his next `register`, oldest first, printed as `offline Alice: Hi, do you know how TCP works?`. A server restart drops those messages. A blank receiver is an error: Alice sees `receiver is blank`, and the log prints `Alice to (blank) failed`.
 
-Messages sent to a username that is not online are kept in server memory and delivered at that user's next `register`, and a server restart clears them. A blank receiver is still an error.
+Group chat. The `#` is the command marker and is not part of the group name.
 
 ```text
 /group create networking
@@ -42,14 +87,40 @@ Messages sent to a username that is not online are kept in server memory and del
 /group leave networking
 ```
 
-The server log shows `Alice created group networking` and `Alice to group networking`. Bob's client prints `[networking] Alice: hello there`.
+The server log prints `Alice created group networking`, `Alice added Bob to networking`, and `Alice to group networking`. Bob's client prints `[networking] members: Alice, Bob` and `[networking] Alice: hello there`. Alice sees that group line too. A member who is offline receives it at the next register as `[networking] offline Alice: hello there`. Creating the same name again prints `group already exists`. The group stays in server memory until the server process stops, including after the last member leaves.
 
-`/file` sends a file to one online user. The receiver writes it under `received/` and prints the path that was written. A second file with the same name is saved beside the first, not over it. The server log names the sender, receiver, filename, and size, and does not include the file bytes. A file larger than 4 MiB is refused, and a file for someone who is offline is not stored. The File button on the window uses the To field and the same send path.
+File transfer. The first word after `/file` is the receiver. The rest of the line is the path, including spaces.
 
 ```text
 /file Bob C:\homework\notes.txt
 ```
 
-After a client registers, direct chat, group traffic, file chunks, and offline replays are encrypted with a fresh AES-256 key for that connection. The register message and the key exchange stay plaintext. A server restart still drops groups and offline messages.
+Bob's client writes the file under `received/` in the directory where that client was started and prints `file arrived: received/notes.txt`. A second file with the same name is saved as `received/notes-2.txt`. The server log prints `Alice to Bob file notes.txt` and the size, and it does not print the file bytes. A file larger than 4 MiB is refused before any chunk is sent. A file for someone who is offline is not stored: Alice sees `receiver is not online`, and the log prints `Alice to Bob file failed`.
 
-Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.
+### Windowed client
+
+Type a one-word name and press Connect. The status line shows `registered`.
+
+Type the other person's name in To, type the message, and press Send or Enter. Your own window shows `You to Bob: ...`. Bob's window shows `Alice: ...`.
+
+Type a group name and press Create. A window opens with that group's members and transcript. Add, Leave, and Send on that window use the same messages as the commands above. A group message appears in the group window.
+
+Press File to send the file chosen in the dialog to the name in To. If To is empty, the status line says `Choose a recipient first.` An incoming file is written under `received/` and the transcript prints the path.
+
+An offline direct message appears as `offline Alice: ...` in the main transcript. An offline group message appears in that group's window when you already belong to the group.
+
+Close the window to disconnect. The server log then shows that the name left.
+
+## Encryption
+
+Nothing extra is typed to turn encryption on. After `registered`, direct chat, group traffic, file chunks, and offline replays travel as ciphertext. Each connection has its own AES-256 key. The register message, the key exchange, and the registration acknowledgement stay plaintext so the session can be established. The server log still shows names and filenames. It does not print message text, file bytes, or keys.
+
+## Tests
+
+The tests cover the command-line client, the windows, direct chat, groups, files, offline delivery, and encryption. From the repository root:
+
+```text
+python -m unittest discover -s tests -v
+```
+
+They open a temporary directory and a server on a free local port. Received files from a normal run stay in `received/` under the directory where the client was started. That folder is listed in `.gitignore`.
