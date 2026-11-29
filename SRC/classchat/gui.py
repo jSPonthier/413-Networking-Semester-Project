@@ -20,7 +20,7 @@ from .client_core import (
     send_register,
     send_text,
 )
-from .protocol import ACK, DIRECT, ERROR, FILE, GROUP, ProtocolError
+from .protocol import ACK, DIRECT, ERROR, FILE, GROUP, OFFLINE, ProtocolError
 from .server import add_log_listener, online_names, serve
 
 
@@ -38,6 +38,7 @@ class ClientApp:
         self._after_id: str | None = None
         self.events: queue.Queue = queue.Queue()
         self._group_windows: dict[str, _GroupWindow] = {}
+        self._seen_groups: set[str] = set()
         self._files = IncomingFiles()
         self._send_lock = threading.Lock()
 
@@ -233,7 +234,19 @@ class ClientApp:
         if message.get("type") == FILE:
             self._on_file(message)
             return
+        if message.get("type") == OFFLINE:
+            self._on_offline(message)
+            return
         self._append(_format_incoming(message))
+
+    def _on_offline(self, message: dict) -> None:
+        line = _format_offline(message)
+        group = message.get("group", "")
+        if message.get("action") == "send" and isinstance(group, str) and group != "":
+            if group in self._group_windows or group in self._seen_groups:
+                self._ensure_group(group).append(line)
+                return
+        self._append(line)
 
     def _on_file(self, message: dict) -> None:
         try:
@@ -265,6 +278,7 @@ class ClientApp:
             return
         action = message.get("action")
         if action == "roster":
+            self._seen_groups.add(group)
             window = self._ensure_group(group)
             window.set_members(_member_names(message))
         elif action == "left":
@@ -510,7 +524,18 @@ def run_server(host: str, port: int) -> None:
     root.mainloop()
 
 
+def _format_offline(message: dict) -> str:
+    sender = message.get("sender", "")
+    text = message.get("text", "")
+    group = message.get("group", "")
+    if message.get("action") == "send" and isinstance(group, str) and group != "":
+        return f"[{group}] offline {sender}: {text}"
+    return f"offline {sender}: {text}"
+
+
 def _format_incoming(message: dict) -> str:
+    if message.get("type") == OFFLINE:
+        return _format_offline(message)
     if message.get("type") == DIRECT:
         return f"{message.get('sender', '')}: {message.get('text', '')}"
     if message.get("type") == ERROR or "text" in message:

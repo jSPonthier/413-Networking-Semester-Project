@@ -21,7 +21,7 @@ from .client_core import (
     send_register,
     send_text,
 )
-from .protocol import ACK, DIRECT, FILE, GROUP, MessageReader, ProtocolError
+from .protocol import ACK, DIRECT, FILE, GROUP, OFFLINE, MessageReader, ProtocolError
 
 
 def run(host: str, port: int, gui: bool = False) -> None:
@@ -242,12 +242,25 @@ def _print_message(message: dict) -> None:
     if message.get("type") == GROUP:
         _print_group(message)
         return
+    if message.get("type") == OFFLINE:
+        _print_offline(message)
+        return
     if message.get("type") == DIRECT:
         print(f"{message.get('sender', '')}: {message.get('text', '')}", flush=True)
     elif "text" in message:
         print(message["text"], flush=True)
     else:
         print(message, flush=True)
+
+
+def _print_offline(message: dict) -> None:
+    sender = message.get("sender", "")
+    text = message.get("text", "")
+    group = message.get("group", "")
+    if message.get("action") == "send" and isinstance(group, str) and group != "":
+        print(f"[{group}] offline {sender}: {text}", flush=True)
+        return
+    print(f"offline {sender}: {text}", flush=True)
 
 
 def _print_group(message: dict) -> None:

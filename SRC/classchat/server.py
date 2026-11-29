@@ -15,6 +15,7 @@ from .protocol import (
     ERROR,
     FILE,
     GROUP,
+    OFFLINE,
     REGISTER,
     ProtocolError,
     read_message,
@@ -41,6 +42,9 @@ class _Client:
 _clients: dict[socket.socket, _Client] = {}
 _by_name: dict[str, _Client] = {}
 _groups: dict[str, set[str]] = {}
+# Recipient username -> direct and group objects waiting for the next register.
+# Process memory only. A restart drops the lists.
+_offline: dict[str, list[dict]] = {}
 _clients_lock = threading.Lock()
 _log_listeners: list[Callable[[str], None]] = []
 _log_listeners_lock = threading.Lock()
@@ -173,9 +177,10 @@ def _handle_register(conn: socket.socket, message: dict) -> None:
         _send(client, _error(failure))
         return
     _send(client, {"type": ACK, "text": "registered"})
-    # The ack is the frame the client is waiting on. Rosters for groups this
-    # user was added to while offline follow it, and do not add any membership.
+    # The ack is the one frame the client is waiting on. Rosters follow it,
+    # then anything stored while this username was offline.
     _send_joined_rosters(username)
+    _deliver_offline(username)
 
 
 def _claim_name(conn: socket.socket, username: str) -> str | None:
@@ -364,9 +369,12 @@ def _group_send(origin: _Client, username: str, message: dict) -> None:
         except OSError:
             pass
     if offline:
+        with _clients_lock:
+            for name in offline:
+                _offline.setdefault(name, []).append(dict(message))
         names = ", ".join(offline)
-        _send(origin, _error(f"skipped offline: {names}"))
-        _log(f"{username} to group {group} skipped {names}")
+        _send(origin, {"type": ACK, "text": f"stored for {names}"})
+        _log(f"{username} to group {group} stored {names}")
 
 
 def _send_joined_rosters(username: str) -> None:
@@ -513,8 +521,10 @@ def _relay(conn: socket.socket, message: dict) -> None:
     with _clients_lock:
         target = _by_name.get(receiver)
     if target is None:
-        _send(origin, _error("receiver is not online"))
-        _log(f"{sender} to {receiver} failed")
+        with _clients_lock:
+            _offline.setdefault(receiver, []).append(dict(message))
+        _send(origin, {"type": ACK, "text": f"stored for {receiver}"})
+        _log(f"{sender} to {receiver} stored")
         return
     try:
         _send(target, message)
@@ -523,6 +533,22 @@ def _relay(conn: socket.socket, message: dict) -> None:
         _send(origin, _error("receiver is not online"))
         return
     _log(f"{sender} to {receiver}")
+
+
+def _deliver_offline(username: str) -> None:
+    """Send stored messages after the registration ack. Do not put them back."""
+    with _clients_lock:
+        client = _by_name.get(username)
+        pending = _offline.pop(username, [])
+    if client is None:
+        return
+    for item in pending:
+        outgoing = dict(item)
+        outgoing["type"] = OFFLINE
+        try:
+            _send(client, outgoing)
+        except OSError:
+            return
 
 
 def _forget(conn: socket.socket, address: tuple) -> None:
