@@ -7,8 +7,19 @@ CMPS 413 semester project.
 
 ClassChat is a Python TCP chat system for a class. Students and the instructor connect to one server, and the server forwards the conversation. Clients do not connect to each other directly.
 
-The work is staged in [stages.md](stages.md). The required path is a command-line client and a threaded server: connect, send and receive at the same time with `select`, support many clients, and relay a JSON message from one named user to another. The command line is the default and is where I/O multiplexing is demonstrated.
+The work is staged in [stages.md](Stages/stages.md). The required path is a command-line client and a threaded server: connect, send and receive at the same time with `select`, support many clients, and relay a JSON message from one named user to another. The command line is the default and is where I/O multiplexing is demonstrated.
 
 A tkinter GUI is planned on the same protocol, so a command-line user and a GUI user can chat with each other. Bonus work on that same path adds group chat, file transfer, delivery of messages that arrived while someone was offline, and encrypted sessions.
 
-A how-to-run section, screenshots, and a technical report are required before this project can be graded. Those will be added as the stages in [stages.md](stages.md) are implemented.
+## How to run
+
+Start the server in one terminal, then the client in another, from the repository root:
+
+```text
+python SRC/main.py server --host 0.0.0.0 --port 5050
+python SRC/main.py client --host 127.0.0.1 --port 5050
+```
+
+A line typed in the client is printed by the server, and the reply is printed by the client. `--gui` is reserved for Stage 5.
+
+Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.
