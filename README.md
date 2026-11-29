@@ -9,7 +9,7 @@ ClassChat is a Python TCP chat system for a class. Students and the instructor c
 
 The work is staged in [stages.md](Stages/stages.md). The required path is a command-line client and a threaded server: connect, send and receive at the same time with `select`, support many clients, and relay a JSON message from one named user to another. The command line is the default and is where I/O multiplexing is demonstrated.
 
-A tkinter GUI is planned on the same protocol, so a command-line user and a GUI user can chat with each other. Bonus work on that same path adds group chat, file transfer, delivery of messages that arrived while someone was offline, and encrypted sessions.
+A tkinter GUI uses the same protocol, so a command-line user and a GUI user can chat with each other. Bonus work on that same path adds group chat, file transfer, delivery of messages that arrived while someone was offline, and encrypted sessions.
 
 ## How to run
 
@@ -18,6 +18,8 @@ Start the server in one terminal, then the client in another, from the repositor
 ```text
 python SRC/main.py server --host 0.0.0.0 --port 5050
 python SRC/main.py client --host 127.0.0.1 --port 5050
+python SRC/main.py server --host 0.0.0.0 --port 5050 --gui
+python SRC/main.py client --host 127.0.0.1 --port 5050 --gui
 ```
 
 A line names a receiver and a message, and the server forwards that message. Start one server, then a client in each terminal. At `username:` type a one-word name. Then type a receiver and a message:
@@ -27,6 +29,6 @@ username: Alice
 Bob Hi, do you know how TCP works?
 ```
 
-Bob's client prints that message. An unknown name prints an error on Alice's client. The server log shows `sender to receiver` both when the message is delivered and when it is not. The client waits in `select`, so a server message can be printed while a line is still unfinished, and the process stays idle until the socket or the keyboard has data. `epoll` is not available on Windows. `--gui` is reserved for Stage 5.
+Bob's client prints that message. An unknown name prints an error on Alice's client. The server log shows `sender to receiver` both when the message is delivered and when it is not. `--gui` opens the same register and direct-message behavior in a window, and the server window shows that log and the online names. Without `--gui`, the client stays in the terminal and waits in `select`. `epoll` is not available on Windows.
 
 Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.
