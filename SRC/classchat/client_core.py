@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import socket
 
-from .protocol import ACK, ProtocolError, direct_message, read_message, send_message
+from .protocol import ACK, MessageReader, ProtocolError, direct_message, read_message, send_message
 
 
 def connect(host: str, port: int) -> socket.socket:
@@ -38,3 +38,15 @@ def send_text(sock: socket.socket, text: str) -> None:
 def receive(sock: socket.socket) -> dict:
     """Read one reply frame."""
     return read_message(sock)
+
+
+def recv_ready(sock: socket.socket, reader: MessageReader) -> list[dict] | None:
+    """Read one ready chunk. ``None`` means the peer closed the connection.
+
+    ``select`` has already reported ``sock`` readable, so this is a single
+    ``recv``. An unfinished frame stays in ``reader`` and is not returned.
+    """
+    chunk = sock.recv(4096)
+    if chunk == b"":
+        return None
+    return reader.feed(chunk)
