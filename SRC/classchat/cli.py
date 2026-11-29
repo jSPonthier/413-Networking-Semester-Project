@@ -8,8 +8,18 @@ import socket
 import sys
 import threading
 
-from .client_core import connect, recv_ready, receive, send_register, send_text
-from .protocol import ACK, DIRECT, MessageReader, ProtocolError
+from .client_core import (
+    connect,
+    recv_ready,
+    receive,
+    send_group_add,
+    send_group_create,
+    send_group_leave,
+    send_group_send,
+    send_register,
+    send_text,
+)
+from .protocol import ACK, DIRECT, GROUP, MessageReader, ProtocolError
 
 
 def run(host: str, port: int, gui: bool = False) -> None:
@@ -92,11 +102,7 @@ def _select_loop(sock: socket.socket, username: str) -> None:
                         pending.extend(chunk)
                     lines, quit_now = _take_lines(pending, encoding)
                     for line in lines:
-                        receiver, text = _split_command(line)
-                        if receiver is None or text is None:
-                            print("usage: receiver message", flush=True)
-                            continue
-                        send_text(sock, username, receiver, text)
+                        _handle_line(sock, username, line)
                     if quit_now or not chunk:
                         quit_after = True
             if quit_after:
@@ -148,6 +154,47 @@ def _take_lines(pending: bytearray, encoding: str) -> tuple[list[str], bool]:
         lines.append(text)
 
 
+def _handle_line(sock: socket.socket, username: str, line: str) -> None:
+    """Send one finished line. Group forms are handled before a direct split."""
+    if line.startswith("#"):
+        _send_hashed(sock, username, line)
+        return
+    head = line.split(maxsplit=1)[0]
+    if head == "/group":
+        _send_slash_group(sock, username, line)
+        return
+    receiver, text = _split_command(line)
+    if receiver is None or text is None:
+        print("usage: receiver message", flush=True)
+        return
+    send_text(sock, username, receiver, text)
+
+
+def _send_hashed(sock: socket.socket, username: str, line: str) -> None:
+    """``#networking hello there`` sends ``hello there`` to group ``networking``."""
+    parts = line[1:].split(maxsplit=1)
+    if len(parts) < 2 or parts[0] == "" or parts[1] == "":
+        print("usage: #group message", flush=True)
+        return
+    send_group_send(sock, username, parts[0], parts[1])
+
+
+def _send_slash_group(sock: socket.socket, username: str, line: str) -> None:
+    parts = line.split()
+    if len(parts) == 3 and parts[1] == "create":
+        send_group_create(sock, username, parts[2])
+        return
+    if len(parts) == 4 and parts[1] == "add":
+        send_group_add(sock, username, parts[2], parts[3])
+        return
+    if len(parts) == 3 and parts[1] == "leave":
+        send_group_leave(sock, username, parts[2])
+        return
+    print("usage: /group create NAME", flush=True)
+    print("usage: /group add NAME MEMBER", flush=True)
+    print("usage: /group leave NAME", flush=True)
+
+
 def _split_command(line: str) -> tuple[str, str] | tuple[None, None]:
     """Split ``Bob hello there`` into a receiver and the rest of the line."""
     parts = line.split(maxsplit=1)
@@ -157,9 +204,32 @@ def _split_command(line: str) -> tuple[str, str] | tuple[None, None]:
 
 
 def _print_message(message: dict) -> None:
+    if message.get("type") == GROUP:
+        _print_group(message)
+        return
     if message.get("type") == DIRECT:
         print(f"{message.get('sender', '')}: {message.get('text', '')}", flush=True)
     elif "text" in message:
         print(message["text"], flush=True)
+    else:
+        print(message, flush=True)
+
+
+def _print_group(message: dict) -> None:
+    action = message.get("action")
+    group = message.get("group", "")
+    if not isinstance(group, str):
+        group = ""
+    if action == "send":
+        print(f"[{group}] {message.get('sender', '')}: {message.get('text', '')}", flush=True)
+    elif action == "roster":
+        members = message.get("members", [])
+        if isinstance(members, list):
+            shown = ", ".join(str(member) for member in members)
+        else:
+            shown = ""
+        print(f"[{group}] members: {shown}", flush=True)
+    elif action == "left":
+        print(f"[{group}] you left", flush=True)
     else:
         print(message, flush=True)

@@ -7,7 +7,16 @@ import sys
 import threading
 from collections.abc import Callable
 
-from .protocol import ACK, DIRECT, ERROR, REGISTER, ProtocolError, read_message, send_message
+from .protocol import (
+    ACK,
+    DIRECT,
+    ERROR,
+    GROUP,
+    REGISTER,
+    ProtocolError,
+    read_message,
+    send_message,
+)
 
 LISTEN_BACKLOG = 8
 
@@ -24,9 +33,11 @@ class _Client:
 
 # Socket -> connection, including clients that have not registered yet.
 # Username -> connection, for clients online right now.
-# The lock is the one later stages will use for the group map and offline store.
+# Group name -> member usernames. A member may be offline. An empty set stays
+# so the name remains taken for the life of this process.
 _clients: dict[socket.socket, _Client] = {}
 _by_name: dict[str, _Client] = {}
+_groups: dict[str, set[str]] = {}
 _clients_lock = threading.Lock()
 _log_listeners: list[Callable[[str], None]] = []
 _log_listeners_lock = threading.Lock()
@@ -122,6 +133,8 @@ def _handle_client(conn: socket.socket, address: tuple) -> None:
             message = read_message(conn)
             if _username_of(conn) is None:
                 _handle_register(conn, message)
+            elif message.get("type") == GROUP:
+                _group(conn, message)
             else:
                 _relay(conn, message)
     except (ProtocolError, ConnectionError, OSError):
@@ -155,6 +168,9 @@ def _handle_register(conn: socket.socket, message: dict) -> None:
         _send(client, _error(failure))
         return
     _send(client, {"type": ACK, "text": "registered"})
+    # The ack is the frame the client is waiting on. Rosters for groups this
+    # user was added to while offline follow it, and do not add any membership.
+    _send_joined_rosters(username)
 
 
 def _claim_name(conn: socket.socket, username: str) -> str | None:
@@ -175,6 +191,238 @@ def _claim_name(conn: socket.socket, username: str) -> str | None:
         _by_name[username] = client
         _log(f"{username} registered")
         return None
+
+
+def _group(conn: socket.socket, message: dict) -> None:
+    """Create, add, leave, or send. Membership changes fan out after the lock."""
+    origin = _client_of(conn)
+    if origin is None or origin.username is None:
+        return
+    username = origin.username
+    action = message.get("action")
+    if action == "create":
+        _group_create(origin, username, message)
+    elif action == "add":
+        _group_add(origin, username, message)
+    elif action == "leave":
+        _group_leave(origin, username, message)
+    elif action == "send":
+        _group_send(origin, username, message)
+    else:
+        _send(origin, _error("unknown group action"))
+
+
+def _group_create(origin: _Client, username: str, message: dict) -> None:
+    group = _one_word(message.get("group"))
+    if group is None:
+        _send(origin, _error("group name must be one word"))
+        return
+    with _clients_lock:
+        if group in _groups:
+            taken = True
+            members: list[str] = []
+            online: list[_Client] = []
+        else:
+            taken = False
+            _groups[group] = {username}
+            members = sorted(_groups[group])
+            online = _online_members(members)
+            _log(f"{username} created group {group}")
+    if taken:
+        _send(origin, _error("group already exists"))
+        return
+    _send_roster(group, members, online)
+
+
+def _group_add(origin: _Client, username: str, message: dict) -> None:
+    group = _one_word(message.get("group"))
+    if group is None:
+        _send(origin, _error("group name must be one word"))
+        return
+    member = _one_word(message.get("member"))
+    if member is None:
+        raw = message.get("member", "")
+        if isinstance(raw, str) and raw.strip() != "":
+            _send(origin, _error("member name must be one word"))
+        else:
+            _send(origin, _error("member name is blank"))
+        return
+    with _clients_lock:
+        current = _groups.get(group)
+        if current is None:
+            outcome = "missing"
+            members = []
+            online = []
+        elif username not in current:
+            outcome = "outsider"
+            members = []
+            online = []
+        elif member in current:
+            outcome = "already"
+            members = []
+            online = []
+        else:
+            outcome = "added"
+            current.add(member)
+            members = sorted(current)
+            online = _online_members(members)
+            _log(f"{username} added {member} to {group}")
+    if outcome == "missing":
+        _send(origin, _error("no such group"))
+        return
+    if outcome == "outsider":
+        _send(origin, _error(f"not a member of {group}"))
+        return
+    if outcome == "already":
+        _send(origin, _error(f"{member} is already in {group}"))
+        return
+    _send_roster(group, members, online)
+
+
+def _group_leave(origin: _Client, username: str, message: dict) -> None:
+    group = _one_word(message.get("group"))
+    if group is None:
+        _send(origin, _error("group name must be one word"))
+        return
+    with _clients_lock:
+        current = _groups.get(group)
+        if current is None:
+            outcome = "missing"
+            members = []
+            online = []
+            leaver = None
+        elif username not in current:
+            outcome = "outsider"
+            members = []
+            online = []
+            leaver = None
+        else:
+            outcome = "left"
+            current.remove(username)
+            members = sorted(current)
+            online = _online_members(members)
+            leaver = _by_name.get(username)
+            _log(f"{username} left group {group}")
+    if outcome == "missing":
+        _send(origin, _error("no such group"))
+        return
+    if outcome == "outsider":
+        _send(origin, _error(f"not a member of {group}"))
+        return
+    _send_roster(group, members, online)
+    if leaver is not None:
+        try:
+            _send(leaver, _group_left(group))
+        except OSError:
+            pass
+
+
+def _group_send(origin: _Client, username: str, message: dict) -> None:
+    group = _one_word(message.get("group"))
+    if group is None:
+        _send(origin, _error("group name must be one word"))
+        return
+    with _clients_lock:
+        current = _groups.get(group)
+        if current is None:
+            outcome = "missing"
+            online = []
+            offline: list[str] = []
+        elif username not in current:
+            outcome = "outsider"
+            online = []
+            offline = []
+        else:
+            outcome = "ok"
+            online = []
+            offline = []
+            for name in sorted(current):
+                client = _by_name.get(name)
+                if client is None:
+                    offline.append(name)
+                else:
+                    online.append(client)
+    if outcome == "missing":
+        _send(origin, _error("no such group"))
+        return
+    if outcome == "outsider":
+        _send(origin, _error(f"not a member of {group}"))
+        return
+    text = message.get("text", "")
+    if not isinstance(text, str) or text.strip() == "":
+        _send(origin, _error("message is blank"))
+        return
+    _log(f"{username} to group {group}")
+    for client in online:
+        try:
+            _send(client, message)
+        except OSError:
+            pass
+    if offline:
+        names = ", ".join(offline)
+        _send(origin, _error(f"skipped offline: {names}"))
+        _log(f"{username} to group {group} skipped {names}")
+
+
+def _send_joined_rosters(username: str) -> None:
+    """After the registration ack, open groups this user already belongs to."""
+    with _clients_lock:
+        client = _by_name.get(username)
+        if client is None:
+            return
+        pending = [
+            (group, sorted(members))
+            for group, members in _groups.items()
+            if username in members
+        ]
+    for group, members in sorted(pending):
+        try:
+            _send(client, _group_roster(group, members))
+        except OSError:
+            return
+
+
+def _send_roster(group: str, members: list[str], online: list[_Client]) -> None:
+    roster = _group_roster(group, members)
+    for client in online:
+        try:
+            _send(client, roster)
+        except OSError:
+            pass
+
+
+def _online_members(members: list[str]) -> list[_Client]:
+    """Caller holds ``_clients_lock``. One client per online member, name order."""
+    online: list[_Client] = []
+    for name in members:
+        client = _by_name.get(name)
+        if client is not None:
+            online.append(client)
+    return online
+
+
+def _group_roster(group: str, members: list[str]) -> dict:
+    return {
+        "type": GROUP,
+        "action": "roster",
+        "group": group,
+        "members": list(members),
+        "sender": "server",
+    }
+
+
+def _group_left(group: str) -> dict:
+    return {"type": GROUP, "action": "left", "group": group, "sender": "server"}
+
+
+def _one_word(value: object) -> str | None:
+    """A username or group name: non-blank after strip, with no whitespace inside."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if name == "" or any(character.isspace() for character in name):
+        return None
+    return name
 
 
 def _relay(conn: socket.socket, message: dict) -> None:

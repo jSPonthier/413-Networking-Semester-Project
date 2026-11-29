@@ -31,4 +31,15 @@ Bob Hi, do you know how TCP works?
 
 Bob's client prints that message. An unknown name prints an error on Alice's client. The server log shows `sender to receiver` both when the message is delivered and when it is not. `--gui` opens the same register and direct-message behavior in a window, and the server window shows that log and the online names. Without `--gui`, the client stays in the terminal and waits in `select`. `epoll` is not available on Windows.
 
+A line that starts with `#` sends to a group. The sender sees it too, in a transcript labeled with the group name. The GUI Create button opens a window for that group; Add, Leave, and Send on the window use the same messages. A member who is offline is skipped, and the sender is told who was skipped. Groups last only until the server process stops.
+
+```text
+/group create networking
+/group add networking Bob
+#networking hello there
+/group leave networking
+```
+
+The server log shows `Alice created group networking` and `Alice to group networking`. Bob's client prints `[networking] Alice: hello there`.
+
 Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.

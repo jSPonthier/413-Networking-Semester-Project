@@ -7,8 +7,17 @@ import threading
 import tkinter as tk
 from tkinter import scrolledtext, ttk
 
-from .client_core import connect, receive, send_register, send_text
-from .protocol import ACK, DIRECT, ERROR, ProtocolError
+from .client_core import (
+    connect,
+    receive,
+    send_group_add,
+    send_group_create,
+    send_group_leave,
+    send_group_send,
+    send_register,
+    send_text,
+)
+from .protocol import ACK, DIRECT, ERROR, GROUP, ProtocolError
 from .server import add_log_listener, online_names, serve
 
 
@@ -25,6 +34,7 @@ class ClientApp:
         self._receiving = False
         self._after_id: str | None = None
         self.events: queue.Queue = queue.Queue()
+        self._group_windows: dict[str, _GroupWindow] = {}
 
         root.title("ClassChat")
         root.geometry("640x480")
@@ -44,6 +54,15 @@ class ClientApp:
 
         self.transcript = scrolledtext.ScrolledText(root, height=16, state="disabled")
         self.transcript.pack(fill="both", expand=True, padx=8, pady=8)
+
+        group_row = ttk.Frame(root, padding=(8, 0))
+        group_row.pack(fill="x")
+        ttk.Label(group_row, text="Group").pack(side="left")
+        self.group_var = tk.StringVar()
+        self.group_entry = ttk.Entry(group_row, textvariable=self.group_var, width=16)
+        self.group_entry.pack(side="left", padx=6)
+        self.create_button = ttk.Button(group_row, text="Create", command=self.create_group)
+        self.create_button.pack(side="left")
 
         message_row = ttk.Frame(root, padding=8)
         message_row.pack(fill="x")
@@ -88,6 +107,18 @@ class ClientApp:
             return
         self._append(f"You to {receiver}: {text}")
         self.message_var.set("")
+
+    def create_group(self) -> None:
+        if self.sock is None or not self._receiving:
+            return
+        group = self.group_var.get().strip()
+        if group == "" or any(character.isspace() for character in group):
+            self.status_var.set("group name must be one word")
+            return
+        try:
+            send_group_create(self.sock, self.username, group)
+        except OSError as exc:
+            self.status_var.set(str(exc))
 
     def close(self) -> None:
         if self._after_id is not None:
@@ -143,7 +174,7 @@ class ClientApp:
                 self.connect_button.configure(state="normal")
                 self.status_var.set(payload)
             elif kind == "incoming":
-                self._append(_format_incoming(payload))
+                self._on_incoming(payload)
             elif kind == "closed":
                 self._receiving = False
                 self._set_chat_enabled(False)
@@ -167,11 +198,71 @@ class ClientApp:
         self.status_var.set(text)
         self.connect_button.configure(state="normal")
 
+    def _on_incoming(self, message: dict) -> None:
+        if message.get("type") == GROUP:
+            self._on_group(message)
+            return
+        self._append(_format_incoming(message))
+
+    def _on_group(self, message: dict) -> None:
+        group = message.get("group", "")
+        if not isinstance(group, str) or group == "":
+            return
+        action = message.get("action")
+        if action == "roster":
+            window = self._ensure_group(group)
+            window.set_members(_member_names(message))
+        elif action == "left":
+            self._drop_group(group)
+        elif action == "send":
+            window = self._ensure_group(group)
+            sender = message.get("sender", "")
+            text = message.get("text", "")
+            window.append(f"[{sender}]: {text}")
+
+    def _ensure_group(self, group: str) -> _GroupWindow:
+        window = self._group_windows.get(group)
+        if window is None:
+            window = _GroupWindow(self, group)
+            self._group_windows[group] = window
+        return window
+
+    def _drop_group(self, group: str) -> None:
+        window = self._group_windows.pop(group, None)
+        if window is not None:
+            window.destroy()
+
+    def add_member(self, group: str, member: str) -> None:
+        if self.sock is None or not self._receiving:
+            return
+        try:
+            send_group_add(self.sock, self.username, group, member)
+        except OSError as exc:
+            self.status_var.set(str(exc))
+
+    def leave_group(self, group: str) -> None:
+        if self.sock is None or not self._receiving:
+            return
+        try:
+            send_group_leave(self.sock, self.username, group)
+        except OSError as exc:
+            self.status_var.set(str(exc))
+
+    def send_group(self, group: str, text: str) -> None:
+        if self.sock is None or not self._receiving:
+            return
+        try:
+            send_group_send(self.sock, self.username, group, text)
+        except OSError as exc:
+            self.status_var.set(str(exc))
+
     def _set_chat_enabled(self, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
         self.recipient_entry.configure(state=state)
         self.message_entry.configure(state=state)
         self.send_button.configure(state=state)
+        self.group_entry.configure(state=state)
+        self.create_button.configure(state=state)
 
     def _append(self, line: str) -> None:
         self.transcript.configure(state="normal")
@@ -182,6 +273,106 @@ class ClientApp:
     def _send_event(self, _event: object) -> str:
         self.send()
         return "break"
+
+
+class _GroupWindow:
+    """One group's members, transcript, and the add, leave, and send controls."""
+
+    def __init__(self, app: ClientApp, group: str) -> None:
+        self.app = app
+        self.group = group
+        self._closing = False
+        self.top = tk.Toplevel(app.root)
+        self.top.title(group)
+        self.top.geometry("480x420")
+        self.top.protocol("WM_DELETE_WINDOW", self._request_leave)
+
+        ttk.Label(self.top, text="Members", padding=(8, 8, 8, 0)).pack(anchor="w")
+        self.members = tk.Listbox(self.top, height=5)
+        self.members.pack(fill="x", padx=8)
+
+        ttk.Label(self.top, text="Transcript", padding=(8, 8, 8, 0)).pack(anchor="w")
+        self.transcript = scrolledtext.ScrolledText(self.top, height=10, state="disabled")
+        self.transcript.pack(fill="both", expand=True, padx=8, pady=4)
+
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self.top, textvariable=self.status_var, padding=(8, 0)).pack(fill="x")
+
+        member_row = ttk.Frame(self.top, padding=8)
+        member_row.pack(fill="x")
+        self.member_var = tk.StringVar()
+        self.member_entry = ttk.Entry(member_row, textvariable=self.member_var, width=16)
+        self.member_entry.pack(side="left")
+        ttk.Button(member_row, text="Add", command=self.add_member).pack(side="left", padx=6)
+        ttk.Button(member_row, text="Leave", command=self._request_leave).pack(side="left")
+
+        message_row = ttk.Frame(self.top, padding=(8, 0, 8, 8))
+        message_row.pack(fill="x")
+        self.message_var = tk.StringVar()
+        self.message_entry = ttk.Entry(message_row, textvariable=self.message_var)
+        self.message_entry.pack(side="left", fill="x", expand=True)
+        self.message_entry.bind("<Return>", self._send_event)
+        ttk.Button(message_row, text="Send", command=self.send).pack(side="left", padx=6)
+
+    def set_members(self, names: list[str]) -> None:
+        self.members.delete(0, "end")
+        for name in names:
+            self.members.insert("end", name)
+
+    def append(self, line: str) -> None:
+        self.transcript.configure(state="normal")
+        self.transcript.insert("end", line + "\n")
+        self.transcript.configure(state="disabled")
+        self.transcript.see("end")
+
+    def transcript_text(self) -> str:
+        return self.transcript.get("1.0", "end-1c")
+
+    def add_member(self) -> None:
+        member = self.member_var.get().strip()
+        if member == "":
+            self.status_var.set("member name is blank")
+            return
+        if any(character.isspace() for character in member):
+            self.status_var.set("member name must be one word")
+            return
+        self.status_var.set("")
+        self.app.add_member(self.group, member)
+        self.member_var.set("")
+
+    def send(self) -> None:
+        text = self.message_var.get().strip()
+        if text == "":
+            self.status_var.set("message is blank")
+            return
+        self.status_var.set("")
+        self.app.send_group(self.group, text)
+        self.message_var.set("")
+
+    def _send_event(self, _event: object) -> str:
+        self.send()
+        return "break"
+
+    def _request_leave(self) -> None:
+        if self._closing:
+            return
+        self.app.leave_group(self.group)
+
+    def destroy(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
+
+
+def _member_names(message: dict) -> list[str]:
+    members = message.get("members", [])
+    if not isinstance(members, list):
+        return []
+    return [member for member in members if isinstance(member, str)]
 
 
 class ServerApp:

@@ -8,7 +8,16 @@ from __future__ import annotations
 
 import socket
 
-from .protocol import ACK, REGISTER, MessageReader, ProtocolError, direct_message, read_message, send_message
+from .protocol import (
+    ACK,
+    GROUP,
+    REGISTER,
+    MessageReader,
+    ProtocolError,
+    direct_message,
+    read_message,
+    send_message,
+)
 
 
 def connect(host: str, port: int) -> socket.socket:
@@ -38,6 +47,44 @@ def send_register(sock: socket.socket, username: str) -> None:
 def send_text(sock: socket.socket, sender: str, receiver: str, text: str) -> None:
     """Frame one direct message. The names and the text come from the caller."""
     send_message(sock, direct_message(sender, receiver, text))
+
+
+def send_group_create(sock: socket.socket, sender: str, group: str) -> None:
+    """Ask the server to create ``group`` with ``sender`` as its first member."""
+    send_message(sock, {"type": GROUP, "action": "create", "group": group, "sender": sender})
+
+
+def send_group_add(sock: socket.socket, sender: str, group: str, member: str) -> None:
+    """Ask the server to add ``member`` to ``group``. ``member`` may be offline."""
+    send_message(
+        sock,
+        {
+            "type": GROUP,
+            "action": "add",
+            "group": group,
+            "member": member,
+            "sender": sender,
+        },
+    )
+
+
+def send_group_leave(sock: socket.socket, sender: str, group: str) -> None:
+    """Ask the server to remove ``sender`` from ``group``."""
+    send_message(sock, {"type": GROUP, "action": "leave", "group": group, "sender": sender})
+
+
+def send_group_send(sock: socket.socket, sender: str, group: str, text: str) -> None:
+    """Frame one group message. The server copies it to every online member."""
+    send_message(
+        sock,
+        {
+            "type": GROUP,
+            "action": "send",
+            "group": group,
+            "sender": sender,
+            "text": text,
+        },
+    )
 
 
 def receive(sock: socket.socket) -> dict:
