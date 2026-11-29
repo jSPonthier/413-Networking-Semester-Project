@@ -1,0 +1,335 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{hyperref}
+
+\hypersetup{hidelinks}
+\setlist[itemize]{nosep,leftmargin=1.4em}
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible,
+  keepspaces=true
+}
+
+% Delete the framed box and uncomment the includegraphics line once the
+% screenshot exists. Compile this file from the Report directory.
+\newcommand{\insertfigure}[3]{%
+  \begin{figure}[H]
+    \centering
+    % \includegraphics[width=0.92\textwidth]{Screenshots/#3}
+    \fbox{%
+      \begin{minipage}[c][4.4cm][c]{0.9\textwidth}
+        \centering
+        \textbf{Insert screenshot here}\\[0.55em]
+        #2\\[0.7em]
+        {\small Save the image as \texttt{Report/Screenshots/#3}\\
+        and uncomment the \texttt{includegraphics} line in this figure.}
+      \end{minipage}%
+    }
+    \caption{#1}
+    \label{fig:#3}
+  \end{figure}
+}
+
+\newcommand{\manual}[1]{%
+  \begin{quote}
+    \fbox{%
+      \begin{minipage}{0.94\linewidth}
+        \textbf{Manual input.} #1
+      \end{minipage}%
+    }
+  \end{quote}
+}
+
+\title{ClassChat:\\A Multi-client Class Chat System}
+\author{Justin Ponthier\\ULID C00268293}
+\date{29 November 2026}
+
+\begin{document}
+\maketitle
+\begin{center}
+\fbox{\parbox{0.92\textwidth}{\textbf{Draft.}
+This report describes the finished ClassChat program.
+Boxes marked \textbf{Insert screenshot here} and \textbf{Manual input} are the parts that still have to be completed by hand.
+Delete this banner before submitting.}}
+\end{center}
+
+\tableofcontents
+\listoffigures
+\vspace{1em}
+
+\section{Introduction}
+
+ClassChat is a chat system for a class. Students and the instructor connect to one server and talk through that server. A client never opens a socket to another client. The server is the only place that knows who is online, which groups exist, and which messages are waiting for someone who has not connected yet.
+
+The program is written in Python and uses TCP. TCP delivers a stream of bytes, so every message is framed before it is parsed. The required path is a command-line client and a threaded server. A tkinter window uses the same frames, so a person in a terminal and a person in a window can chat with each other. On top of that path the program adds group chat, file transfer, delivery of messages that arrived while someone was offline, and an encrypted session for each connection.
+
+The entry point is \texttt{SRC/main.py}. It accepts \texttt{server} or \texttt{client}, and it requires \texttt{--host} and \texttt{--port}. Adding \texttt{--gui} opens the window. Without that flag the program stays in the terminal. The package under \texttt{SRC/classchat} is split by job: \texttt{protocol.py} frames messages, \texttt{server.py} accepts clients and routes traffic, \texttt{client\_core.py} connects and sends, \texttt{cli.py} waits on the keyboard and the socket, \texttt{gui.py} draws the windows, and \texttt{crypto.py} is the only module that imports the \texttt{cryptography} library.
+
+\section{Repository}
+
+\manual{Paste the URL of the repository you submit for this course. If the instructor collects the project as a zip or through a course site instead of a public link, replace this section with that location and delete this box.}
+
+\section{Feature list}
+
+Each required task and each bonus is implemented.
+
+\begin{itemize}
+  \item Client--server communication using TCP. One server and one client exchange length-prefixed messages. Host and port come from the command line.
+  \item Advanced client. The command-line client sends and receives at the same time by waiting in \texttt{select}. It does not spin while the keyboard and the socket are idle. \texttt{epoll} is not available on Windows, so \texttt{select} is the multiplexing call used here.
+  \item Multi-thread server. The main thread accepts connections. Each accepted socket is handled on its own thread. A lock guards the shared client map, the group map, and the offline store.
+  \item Client-to-client relay. The server stores a username for each connection and forwards a direct message to that username. A blank receiver is reported as an error. A username that is not online is kept for later delivery, which is the offline-message bonus.
+  \item Windowed client and server. tkinter shows the same register, direct, group, file, and offline behavior. The server window shows the log and the online names.
+  \item Group chat. A member can create a group, add a member, leave, and send. Every online member, including the sender, sees the message. A client who is not a member does not.
+  \item File transfer. One client sends a file to one online client through the server. The receiver writes the same bytes under \texttt{received/}. A file larger than 4 MiB is refused. A file for someone who is offline is not stored.
+  \item Offline messages. A direct message, and a group message, sent to a username that is not online is stored in server memory and delivered in order at that user's next registration. A server restart drops the store and the groups.
+  \item Encryption. Each connection gets a fresh AES-256 key. The client sends an RSA public key at registration, and the server wraps the session key with that key. Later chat, group, file, and offline bodies are AES-GCM ciphertext.
+\end{itemize}
+
+\section{How to run}
+
+Run every command from the repository root. Python 3.8 or newer is required. On Windows that version is required because the command-line client uses \texttt{socket.socketpair}. tkinter ships with the Windows Python installer. The only extra package is \texttt{cryptography}.
+
+\begin{lstlisting}
+python -m pip install -r requirements.txt
+\end{lstlisting}
+
+\texttt{--host} and \texttt{--port} are required. The port is an integer from 1 through 65535. Start one server, then one client process per person. Use the same port in every command.
+
+\subsection{Run the server first}
+
+The command-line server prints a log and stays in the foreground. Stop it with Ctrl+C.
+
+\begin{lstlisting}
+python SRC/main.py server --host 0.0.0.0 --port 5050
+\end{lstlisting}
+
+The first line is \texttt{listening on 0.0.0.0:5050}. Later lines record joins, leaves, and routed messages. The server window shows that same log on the left and the online names on the right. Close the window to stop it.
+
+\begin{lstlisting}
+python SRC/main.py server --host 0.0.0.0 --port 5050 --gui
+\end{lstlisting}
+
+A second server cannot bind that port while the first one is running. On another computer, point the client at this machine's address. The server host stays \texttt{0.0.0.0} so it accepts that connection. The Windows firewall has to allow inbound TCP on the chosen port.
+
+\subsection{Then run a client}
+
+Command-line client:
+
+\begin{lstlisting}
+python SRC/main.py client --host 127.0.0.1 --port 5050
+\end{lstlisting}
+
+Windowed client:
+
+\begin{lstlisting}
+python SRC/main.py client --host 127.0.0.1 --port 5050 --gui
+\end{lstlisting}
+
+A command-line client and a windowed client can be open at the same time.
+
+At \texttt{username:} type a one-word name. The server answers \texttt{registered} when that name is free among the people who are currently online. A blank name, a name with a space, and a name someone else is using are rejected, and the prompt asks again. When that person disconnects, the name can be registered again.
+
+After \texttt{receiver message:} each line is one action. A blank line quits and is not sent. A direct message is a receiver, a space, and the text:
+
+\begin{lstlisting}
+username: Alice
+Bob Hi, do you know how TCP works?
+\end{lstlisting}
+
+Bob's client prints \texttt{Alice: Hi, do you know how TCP works?} The server log prints \texttt{Alice to Bob}.
+
+The other commands used in the later sections are:
+
+\begin{lstlisting}
+/group create networking
+/group add networking Bob
+#networking hello there
+/group leave networking
+/file Bob C:\homework\notes.txt
+\end{lstlisting}
+
+The \texttt{\#} marks a group send. It is not part of the group name. For \texttt{/file}, the first word is the receiver and the rest of the line is the path, including spaces.
+
+In the window, type the name and press Connect. The status line shows \texttt{registered}. Type the other person's name in To, type the message, and press Send. Type a group name and press Create to open that group's window. Press File to send the file chosen in the dialog to the name in To.
+
+\section{Check the functionality}
+
+\subsection{Task 1: Client--server communication using TCP}
+
+The server is the central point. It creates a TCP socket, binds the host and port from the command line, listens, and accepts a client. The client creates a TCP socket and connects to that host and port. Nothing is hardcoded as the class server address.
+
+TCP does not preserve message boundaries. ClassChat puts a 4-byte big-endian length in front of every body. The reader waits until it has that many bytes, then parses one body. A short \texttt{recv} stays buffered until the rest of the frame arrives. A frame that is not one JSON object closes the connection instead of being shown as chat.
+
+The first exchange is registration. The client sends a \texttt{register} object with the username. After Bonus D, that object also carries the client's RSA public key, and the server answers with a \texttt{key\_exchange} followed by an acknowledgement whose text is \texttt{registered}. Those handshake frames are plaintext. The client prints \texttt{registered} and the server log prints \texttt{Alice registered}. That acknowledgement is the signal that the socket is up and the name is claimed.
+
+\begin{figure}[H]
+\centering
+\begin{lstlisting}
+Server                         Client
+create TCP socket              create TCP socket
+bind host and port             connect to host and port
+listen
+accept
+                               register (username, public key)
+key_exchange
+ack "registered"
+                               print registered
+log "Alice registered"
+\end{lstlisting}
+\caption{Registration over one TCP connection. Chat frames follow the acknowledgement.}
+\label{fig:handshake-diagram}
+\end{figure}
+
+\insertfigure{Server listening and a client registered as Alice}{Start the command-line server on port 5050, then one command-line client. Register as Alice. Show the server lines \texttt{listening on} and \texttt{Alice registered}, and the client line \texttt{registered}.}{01-listening-and-register.png}
+
+\subsection{Task 2: Advanced client}
+
+After registration, the command-line client has to send and receive at the same time, and it has to stay idle when neither the keyboard nor the socket is ready. A loop that polls \texttt{recv} on a short timeout would burn CPU and would not meet the assignment hint of \texttt{select}, \texttt{poll}, or \texttt{epoll}.
+
+The client uses \texttt{selectors.DefaultSelector}. On Windows that selector waits in \texttt{select}. \texttt{epoll} does not exist on Windows, so it is not used. Winsock also cannot \texttt{select} on the console handle. A helper thread reads the keyboard and copies those bytes onto a local socket pair. The main thread then selects on two sockets: the server connection and the local end of that pair. When the server socket is ready, the client reads one chunk, splits out any complete frames, decrypts them, and prints them. When the local socket is ready, the client takes one finished line and sends it. If neither is ready, the process stays blocked inside \texttt{select}.
+
+A message from Bob can therefore arrive and print while Alice is still typing. A blank line, or end of input, quits and is not sent as a chat line.
+
+\insertfigure{A command-line client receives a message while it is waiting}{Leave Alice's command-line client at the \texttt{receiver message:} prompt. From Bob, send Alice a line. Show Alice's terminal printing that line. The client in the picture should be the command-line program, not the window.}{02-select-receive.png}
+
+\subsection{Task 3: Multi-thread communication server}
+
+One accept loop is not enough for a class. After \texttt{listen}, the main thread keeps calling \texttt{accept}. Each accepted socket is registered and then handed to a new thread named with that client's port. That thread reads frames and routes them for that socket only. The client processes stay independent. Each student runs a separate client.
+
+Shared state sits in maps guarded by one lock: socket to client, username to client, group name to members, and username to stored messages. The thread takes the lock to claim a name, look up a receiver, or update a group, and it releases the lock before it waits on a read. A disconnect, including a socket that drops, removes that client, frees the username, and logs the leave. The log line looks like \texttt{Alice left}.
+
+This is the thread-and-socket approach from the assignment. The program does not use \texttt{socketserver}, and the server itself does not multiplex clients with \texttt{select}. The graded multiplexing call is on the client, in Task 2.
+
+Three clients can stay connected together. The server log shows each registration. Closing one client removes only that name. The other two stay registered.
+
+\insertfigure{Three clients connected, and one leave}{Register Alice, Bob, and Carol against one server. Show all three clients and the server log with each \texttt{registered} line. If it fits, disconnect one client and include the matching \texttt{left} line.}{03-three-clients.png}
+
+\subsection{Task 4: Client-to-client communication}
+
+The server is a relay, not an echo. A direct message carries the fields from the assignment, plus a \texttt{type} so later features can share the same frame:
+
+\begin{lstlisting}
+{
+  "type": "direct",
+  "status": "1",
+  "sender": "Alice",
+  "receiver": "Bob",
+  "text": "Hi, do you know how TCP works?"
+}
+\end{lstlisting}
+
+The command-line client fills those fields from the line the user types. The first word is the receiver and the rest is the text. The window fills them from the To field and the message box.
+
+On a \texttt{direct} message the server reads the receiver. If that username is online, it forwards the same object to that client's socket. Alice does not get a second copy from the server. Bob's client prints \texttt{Alice: Hi, do you know how TCP works?} and the server log prints \texttt{Alice to Bob}. The log records the names and does not record the message body. A third client who is connected does not see the message.
+
+The window shows the outgoing line locally as \texttt{You to Bob: ...} so the sender has a transcript. The incoming line on the other window is still \texttt{Alice: ...}. A command-line user and a window user use the same JSON, so one message can cross between the two front ends.
+
+A receiver that is blank is an error. The sender sees \texttt{receiver is blank} and the log prints \texttt{Alice to (blank) failed}. The message is not stored. A username that simply is not online is different: Bonus C stores that message and tells the sender \texttt{stored for Bob}. That case is shown in the offline section. The absence check the assignment asks for is still visible, both as the blank-receiver error and as the explicit stored acknowledgement when the person is away.
+
+When a client disconnects, the username is removed from the online map. Another client can register it after that. Two clients cannot hold the same name at the same time. A rejected registration leaves the socket open so the user can try a different name.
+
+\insertfigure{Alice's message arrives on Bob's client}{From Alice, send \texttt{Bob Hi, do you know how TCP works?} Show Bob's client printing that line and the server log \texttt{Alice to Bob}.}{04-direct-relay.png}
+
+\insertfigure{A blank receiver is rejected}{From Alice, send a direct line with no receiver. Show Alice's client printing \texttt{receiver is blank} and the server log \texttt{Alice to (blank) failed}.}{05-blank-receiver.png}
+
+\subsubsection{Windowed client and server}
+
+The windows are tkinter. They call the same client core as the command line. \texttt{gui.py} does not invent a second frame format.
+
+The client window has a name field, Connect, a status line, a transcript, a group name and Create, a To field, a message field, Send, and File. The main thread runs the tkinter loop. A receiver thread blocks on the socket and posts each frame on a queue. The main thread drains that queue on a short timer and updates the widgets. Closing the window cancels that timer and closes the socket.
+
+The server window is optional. The command-line server already prints the log. With \texttt{--gui}, the same log lines are appended to a scrolling text area and the online names are refreshed from the username map. The listener that feeds the window only enqueues a line. It does not take the server lock.
+
+\insertfigure{A window and a command-line client exchange messages}{Start the server with \texttt{--gui}. Start one command-line client and one client with \texttt{--gui}. Send one message in each direction. Show the server window, including the log and the online names, and both clients showing both messages.}{06-gui-and-cli.png}
+
+\subsection{Task 5: Group chat}
+
+A group is a name and a set of member usernames, kept on the server. The commands match the convention in the sample report: a line that starts with \texttt{\#} sends to that group, and separate commands create the group, add a member, and leave.
+
+\begin{lstlisting}
+/group create networking
+/group add networking Bob
+/group add networking Carol
+#networking hello there
+/group leave networking
+\end{lstlisting}
+
+Create fails with \texttt{group already exists} if that name is already taken. The name stays taken for the life of the server process, including after the last member leaves, so a later create does not silently reuse it. Add accepts a username that is offline, which lets the instructor add the class before everyone has connected. A blank member name is an error. A client who is not already a member cannot add anyone to the group. Leave removes only the sender and tells the remaining online members the new roster.
+
+A group send is one JSON object with \texttt{type} \texttt{group}, action \texttt{send}, the group name, the sender, and the text. The server forwards that same object to every member who is online, including the sender, so every transcript matches. A client who is not a member receives nothing. Members who are offline are not skipped silently. Bonus C stores a copy for each of them and the sender sees one acknowledgement, such as \texttt{stored for Carol}. The server log prints \texttt{Alice to group networking} and, when someone was away, \texttt{Alice to group networking stored Carol}. It does not print the message body.
+
+The command-line client prints a group line as \texttt{[networking] Alice: hello there}. A roster is \texttt{[networking] members: Alice, Bob}. Leaving prints \texttt{[networking] you left}. In the window, Create opens a separate window titled with the group name. That window lists the members and has its own transcript, Add, Leave, and Send. A group line is appended there and is not also copied into the direct transcript. The sender's window shows the line once, when the server fans it back out, so it is not printed a second time locally.
+
+\insertfigure{Creating a group and adding members}{Alice creates \texttt{networking} and adds Bob and Carol. Show the roster on at least one client, \texttt{[networking] members: Alice, Bob, Carol}, and the server lines \texttt{Alice created group networking} and \texttt{Alice added Bob to networking}.}{07-group-create.png}
+
+\insertfigure{A group message is visible only to members}{Alice sends \texttt{\#networking hello there} while Dave is connected and is not a member. Show the group transcript on at least two members and the server log \texttt{Alice to group networking}. Dave's client should show no group line. A picture of the group window can be included here.}{08-group-send.png}
+
+\subsection{Task 6: File transfer}
+
+A file stays inside the same length-prefixed frames. One JSON object per chunk has \texttt{type} \texttt{file}, the sender, the receiver, the filename, the total size, a zero-based index, the chunk count, and the chunk bytes as standard base64 in the text field. Base64 keeps the frame valid UTF-8. The filename is the last path segment only. A name that contains a slash or \texttt{..} is rejected.
+
+The sender reads the file in pieces of 48 KiB. If the total would pass 4 MiB, the client raises an error before it sends any chunk. An empty file is one chunk of size 0. The server checks that the receiver is online. If not, it tells the sender \texttt{receiver is not online}, logs \texttt{Alice to Bob file failed}, and does not store the file. Offline text is Bonus C. Offline files are not kept. When the receiver is online, the server forwards the same object and, on the first chunk only, logs the sender, receiver, filename, and size. It does not log the base64.
+
+The receiver collects chunks for that sender, filename, size, and count. When every index is present and the concatenated length equals the declared size, it writes \texttt{received/} in the directory where that client was started. An existing file is not overwritten. The next copy is \texttt{received/notes-2.txt}, then \texttt{notes-3.txt}, and so on. The client prints only \texttt{file arrived: received/notes.txt}. On Windows the file is opened in binary mode so the bytes match the file Alice sent.
+
+The command is \path{/file Bob C:\homework\notes.txt}. In the window, File opens a dialog and sends to the name in To. If To is empty, the status line says \texttt{Choose a recipient first.} and the dialog does not open. A missing path prints the file error and leaves the chat session open.
+
+\insertfigure{Bob receives a file and the server logs the transfer}{Alice sends Bob a small text file with \texttt{/file} or the File button. Show Alice's client, Bob's \texttt{file arrived: received/...} line, and the server log with the filename and size. Optionally show the file in \texttt{received/}.}{09-file-arrived.png}
+
+\insertfigure{A file for an offline user is not stored}{Send a file to a username that is not connected. Show the sender's \texttt{receiver is not online} line and the server log ending in \texttt{file failed}.}{10-file-offline.png}
+
+\subsection{Task 7: Offline messages}
+
+The server keeps an in-memory dictionary from username to a list of pending messages. This includes a student who has never connected during this server process, which is the assignment case: the instructor can send the work before that student arrives.
+
+When a direct message names a receiver who is not in the online map, the server appends a copy of that object, tells the sender \texttt{stored for Bob}, and logs \texttt{Alice to Bob stored}. A blank receiver still produces \texttt{receiver is blank} and is not stored. A live delivery is not stored. The log line for a live message remains \texttt{Alice to Bob}, so a stored message is a different line.
+
+A group send does the same for each offline member. Online members, including the sender, still get the live group object. The sender gets one acknowledgement listing the offline names, and the log line is \texttt{Alice to group networking stored Carol}.
+
+On the next \texttt{register} for that username, the server sends the registration acknowledgement first, then any group rosters the user already belongs to, then the stored messages in the order they were saved. Each stored object is delivered with \texttt{type} changed to \texttt{offline}. The status, sender, receiver, and text stay. A group message also keeps its action, group, sender, and text. The command-line client prints \texttt{offline Alice: first} for a direct message and \texttt{[networking] offline Alice: hello} for a group message. The window puts a direct offline line in the main transcript and a group offline line in that group's window when the user has already been shown that group. The list is removed when delivery starts. A second registration does not replay it. A failed registration, such as \texttt{username taken}, does not drain the list.
+
+The store is process memory only. Stopping the server drops every stored message and every group. The report demonstration should use one server process for the store and the later delivery, and the text should say that a restart clears both.
+
+\insertfigure{Two messages stored for Bob before he connects}{With Bob disconnected, Alice sends Bob two lines, \texttt{first} and then \texttt{second}. Show Alice's \texttt{stored for Bob} lines and the server log \texttt{Alice to Bob stored} twice.}{11-offline-stored.png}
+
+\insertfigure{Bob receives the stored messages on his first registration}{Start Bob and register him. Show \texttt{offline Alice: first} above \texttt{offline Alice: second}. In the caption or the nearby text, state that restarting the server would have dropped both messages.}{12-offline-delivered.png}
+
+\subsection{Task 8: Secure communication}
+
+The server port is visible on the network, so a capture of that port would otherwise show the chat text. ClassChat uses a hybrid handshake. The private key never leaves the client, and there is no static shared key and no reused initialization vector.
+
+\begin{enumerate}
+  \item When the client opens the connection, it generates a 2048-bit RSA key pair. The public key is encoded as a PEM SubjectPublicKeyInfo block.
+  \item \texttt{register} carries the username and that public key. This frame is plaintext, because no session key exists yet.
+  \item If the public key is not a usable RSA key, the server replies \texttt{invalid public key} and does not claim the username.
+  \item If the name is accepted, the server generates 32 random bytes as an AES-256 key for this connection only. It wraps that key with RSA-OAEP using SHA-256 and sends it in a \texttt{key\_exchange} frame.
+  \item The client unwraps the key with its private key and then reads the registration acknowledgement. Those two frames are still plaintext.
+  \item Every later payload is AES-GCM. Each message uses a new 12-byte nonce. The body on the wire is the nonce, the ciphertext, and the 16-byte tag. The 4-byte frame length counts those bytes.
+\end{enumerate}
+
+Chat, group messages, file chunks, and offline replays take this path. The server decrypts with the sender's session key and encrypts again with the recipient's session key, using a new nonce. The JSON object is the same. The ciphertext is not. Two clients therefore never share one global key. A flipped bit fails the tag. The command-line client prints \texttt{message rejected} and closes. The server logs \texttt{decrypt failed for Alice} and drops that socket. The damaged frame is not shown as a chat line.
+
+The server log still shows names, group names, filenames, and sizes. It does not print message text, file bytes, public keys, wrapped keys, or AES keys. This report does not include key material for the same reason.
+
+\manual{Run the capture yourself. Start the server on \texttt{127.0.0.1} port 5050, filter the capture to TCP port 5050, register Alice and Bob, then send a sentence you can search for, such as \texttt{Bob The capture phrase is maple-harbor.} Replace this box with the tool you used (Wireshark or pktmon), the display filter, and what a search for that phrase showed in payloads after both clients had registered. Do not paste a private key, a PEM block, a wrapped key, or an AES key.}
+
+\insertfigure{Both clients show the plaintext sentence}{After both clients have registered, send the capture sentence. Show Alice's and Bob's clients printing the plaintext. The bytes on the wire are in the next figure.}{13-plaintext-clients.png}
+
+\insertfigure{A data payload after the handshake}{From the capture, show one application-data payload from after both clients printed \texttt{registered}. The chat sentence should not be readable in that payload. Crop the view so it does not include a key or a PEM block.}{14-capture-payload.png}
+
+\section{Use of AI tools}
+
+The assignment asks for where an AI tool was used, why it was used, and what was learned. This section has to be your own account. The notes below are only a checklist so the draft has a place for it.
+
+\manual{Rewrite this section in your own words before you submit. Cover where you used Cursor or another assistant, why you used it, and what you learned. Useful topics from this project are: length-prefixed frames, why \texttt{select} on Windows cannot wait on the console, why each connection has its own AES key, and what you checked by running the program yourself. Delete any sentence you cannot stand behind.}
+
+\manual{Add one short paragraph on what you would change or watch for next time. Examples you can confirm from your own run: the offline store disappears when the server stops, and a file for an offline user is refused rather than queued.}
+
+\end{document}
