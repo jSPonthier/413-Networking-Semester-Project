@@ -9,17 +9,23 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .client_core import MAX_FILE_BYTES
+from .crypto import DecryptError, decrypt, encrypt, load_public_key, wrap_aes_key
 from .protocol import (
     ACK,
     DIRECT,
     ERROR,
     FILE,
     GROUP,
+    KEY_EXCHANGE,
     OFFLINE,
     REGISTER,
     ProtocolError,
+    decode,
+    json_bytes,
+    read_body,
     read_message,
     send_message,
+    write_body,
 )
 
 LISTEN_BACKLOG = 8
@@ -32,6 +38,8 @@ class _Client:
         self.sock = sock
         self.address = address
         self.username: str | None = None
+        self.aes_key: bytes | None = None
+        self.secure = False
         self.send_lock = threading.Lock()
 
 
@@ -137,7 +145,9 @@ def _handle_client(conn: socket.socket, address: tuple) -> None:
     """Read frames for this socket. Relay only after its username is online."""
     try:
         while True:
-            message = read_message(conn)
+            message = _read_frame(conn, address)
+            if message is None:
+                return
             if _username_of(conn) is None:
                 _handle_register(conn, message)
             elif message.get("type") == GROUP:
@@ -150,6 +160,22 @@ def _handle_client(conn: socket.socket, address: tuple) -> None:
         pass
     finally:
         _forget(conn, address)
+
+
+def _read_frame(conn: socket.socket, address: tuple) -> dict | None:
+    """Plaintext until the session is up, then AES-GCM. ``None`` means drop."""
+    client = _client_of(conn)
+    if client is None or not client.secure or client.aes_key is None:
+        return read_message(conn)
+    body = read_body(conn)
+    try:
+        plain = decrypt(client.aes_key, body)
+    except DecryptError:
+        name = client.username if client.username is not None else "unknown"
+        _log(f"decrypt failed for {name}")
+        _forget(conn, address)
+        return None
+    return decode(plain)
 
 
 def _username_of(conn: socket.socket) -> str | None:
@@ -172,35 +198,52 @@ def _handle_register(conn: socket.socket, message: dict) -> None:
         username = ""
     else:
         username = username.strip()
-    failure = _claim_name(conn, username)
+    pem = message.get("public_key", "")
+    try:
+        public_key = load_public_key(pem)
+    except ValueError:
+        _send(client, _error("invalid public key"))
+        return
+    with _clients_lock:
+        failure = _claim_failure(conn, username)
+        if failure is None:
+            try:
+                aes_key, wrapped = wrap_aes_key(public_key)
+            except (ValueError, TypeError):
+                failure = "invalid public key"
+            else:
+                current = _clients.get(conn)
+                if current is None:
+                    return
+                current.username = username
+                current.aes_key = aes_key
+                _by_name[username] = current
+                _log(f"{username} registered")
+                send_message(current.sock, {"type": KEY_EXCHANGE, "key": wrapped})
+                send_message(current.sock, {"type": ACK, "text": "registered"})
+                current.secure = True
     if failure is not None:
         _send(client, _error(failure))
         return
-    _send(client, {"type": ACK, "text": "registered"})
-    # The ack is the one frame the client is waiting on. Rosters follow it,
-    # then anything stored while this username was offline.
+    # The ack is already on the wire. Rosters and stored messages are ciphertext.
     _send_joined_rosters(username)
     _deliver_offline(username)
 
 
-def _claim_name(conn: socket.socket, username: str) -> str | None:
-    """Publish ``username`` for this socket. Return an error text, or None."""
+def _claim_failure(conn: socket.socket, username: str) -> str | None:
+    """Caller holds ``_clients_lock``. Check the name and do not publish it."""
     if username.strip() == "":
         return "username cannot be blank"
     if any(character.isspace() for character in username):
         return "username must be one word"
-    with _clients_lock:
-        client = _clients.get(conn)
-        if client is None:
-            return "connection closed"
-        if client.username is not None:
-            return "already registered"
-        if username in _by_name:
-            return "username taken"
-        client.username = username
-        _by_name[username] = client
-        _log(f"{username} registered")
-        return None
+    current = _clients.get(conn)
+    if current is None:
+        return "connection closed"
+    if current.username is not None:
+        return "already registered"
+    if username in _by_name:
+        return "username taken"
+    return None
 
 
 def _group(conn: socket.socket, message: dict) -> None:
@@ -576,7 +619,10 @@ def _client_of(conn: socket.socket) -> _Client | None:
 
 def _send(client: _Client, message: dict) -> None:
     with client.send_lock:
-        send_message(client.sock, message)
+        if client.secure and client.aes_key is not None:
+            write_body(client.sock, encrypt(client.aes_key, json_bytes(message)))
+        else:
+            send_message(client.sock, message)
 
 
 def _error(text: str) -> dict:

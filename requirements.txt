@@ -1,11 +1,1 @@
-# ClassChat through Stage 5.
-#
-# The server, the command-line client, and the tkinter windows import only
-# the Python standard library (socket, selectors, threading, json, argparse,
-# tkinter). tkinter ships with Python on Windows and is not installed from here.
-#
-# Python 3.8 or newer. The command-line client uses socket.socketpair(),
-# which Windows has had since 3.8.
-#
-# No third-party packages. pip install -r requirements.txt installs nothing.
-# The cryptography package is added when Bonus D (encrypted sessions) is built.
+cryptography

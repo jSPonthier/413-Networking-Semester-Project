@@ -50,4 +50,6 @@ The server log shows `Alice created group networking` and `Alice to group networ
 /file Bob C:\homework\notes.txt
 ```
 
+After a client registers, direct chat, group traffic, file chunks, and offline replays are encrypted with a fresh AES-256 key for that connection. The register message and the key exchange stay plaintext. A server restart still drops groups and offline messages.
+
 Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.

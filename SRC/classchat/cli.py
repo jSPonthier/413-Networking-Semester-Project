@@ -10,18 +10,17 @@ import threading
 
 from .client_core import (
     IncomingFiles,
-    connect,
-    recv_ready,
-    receive,
+    Session,
+    open_session,
     send_file,
     send_group_add,
     send_group_create,
     send_group_leave,
     send_group_send,
-    send_register,
     send_text,
 )
-from .protocol import ACK, DIRECT, FILE, GROUP, OFFLINE, MessageReader, ProtocolError
+from .crypto import DecryptError
+from .protocol import ACK, DIRECT, FILE, GROUP, OFFLINE, BodyReader, ProtocolError
 
 
 def run(host: str, port: int, gui: bool = False) -> None:
@@ -31,26 +30,26 @@ def run(host: str, port: int, gui: bool = False) -> None:
         raise SystemExit(1)
 
     try:
-        sock = connect(host, port)
+        session = open_session(host, port)
     except OSError as exc:
         print(exc, flush=True)
         raise SystemExit(1) from exc
 
     try:
         try:
-            username = _register_username(sock)
+            username = _register_username(session)
         except (ProtocolError, OSError) as exc:
             print(exc, flush=True)
             raise SystemExit(1) from exc
         print("receiver message:", flush=True)
-        _select_loop(sock, username)
+        _select_loop(session, username)
     except KeyboardInterrupt:
         return
     finally:
-        sock.close()
+        session.sock.close()
 
 
-def _register_username(sock: socket.socket) -> str:
+def _register_username(session: Session) -> str:
     """Ask for a one-word name until the server accepts it."""
     while True:
         try:
@@ -60,19 +59,20 @@ def _register_username(sock: socket.socket) -> str:
         if username == "" or any(character.isspace() for character in username):
             print("username must be one word", flush=True)
             continue
-        send_register(sock, username)
-        reply = receive(sock)
+        reply = session.register(username)
         if reply.get("type") == ACK:
             print(reply.get("text", ""), flush=True)
             return username
         _print_message(reply)
 
 
-def _select_loop(sock: socket.socket, username: str) -> None:
+def _select_loop(session: Session, username: str) -> None:
     """Block in select until the server socket or the stdin socket is ready.
 
     Winsock select cannot wait on the console (WinError 10038), so a helper
     blocks in the stdin read and copies those bytes onto a socket pair.
+    Ciphertext is split into frames here and decrypted. A partial frame stays
+    buffered so this loop can return to select.
     """
     local, remote = socket.socketpair()
     pump = threading.Thread(
@@ -83,10 +83,11 @@ def _select_loop(sock: socket.socket, username: str) -> None:
     )
     pump.start()
     selector = selectors.DefaultSelector()
-    reader = MessageReader()
+    reader = BodyReader()
     files = IncomingFiles()
     pending = bytearray()
     encoding = sys.stdin.encoding or "utf-8"
+    sock = session.sock
     try:
         selector.register(sock, selectors.EVENT_READ, "server")
         selector.register(local, selectors.EVENT_READ, "stdin")
@@ -94,18 +95,22 @@ def _select_loop(sock: socket.socket, username: str) -> None:
             quit_after = False
             for key, _mask in selector.select():
                 if key.data == "server":
-                    messages = recv_ready(sock, reader)
-                    if messages is None:
+                    chunk = sock.recv(4096)
+                    if chunk == b"":
                         return
-                    for message in messages:
-                        _deliver(files, message)
+                    try:
+                        for body in reader.feed(chunk):
+                            _deliver(files, session.open_body(body))
+                    except DecryptError:
+                        print("message rejected", flush=True)
+                        return
                 else:
                     chunk = local.recv(4096)
                     if chunk:
                         pending.extend(chunk)
                     lines, quit_now = _take_lines(pending, encoding)
                     for line in lines:
-                        _handle_line(sock, username, line)
+                        _handle_line(session, username, line)
                     if quit_now or not chunk:
                         quit_after = True
             if quit_after:
@@ -157,58 +162,58 @@ def _take_lines(pending: bytearray, encoding: str) -> tuple[list[str], bool]:
         lines.append(text)
 
 
-def _handle_line(sock: socket.socket, username: str, line: str) -> None:
+def _handle_line(session: Session, username: str, line: str) -> None:
     """Send one finished line. Group forms are handled before a direct split."""
     if line.startswith("#"):
-        _send_hashed(sock, username, line)
+        _send_hashed(session, username, line)
         return
     head = line.split(maxsplit=1)[0]
     if head == "/group":
-        _send_slash_group(sock, username, line)
+        _send_slash_group(session, username, line)
         return
     if head == "/file":
-        _send_file_command(sock, username, line)
+        _send_file_command(session, username, line)
         return
     receiver, text = _split_command(line)
     if receiver is None or text is None:
         print("usage: receiver message", flush=True)
         return
-    send_text(sock, username, receiver, text)
+    send_text(session, username, receiver, text)
 
 
-def _send_hashed(sock: socket.socket, username: str, line: str) -> None:
+def _send_hashed(session: Session, username: str, line: str) -> None:
     """``#networking hello there`` sends ``hello there`` to group ``networking``."""
     parts = line[1:].split(maxsplit=1)
     if len(parts) < 2 or parts[0] == "" or parts[1] == "":
         print("usage: #group message", flush=True)
         return
-    send_group_send(sock, username, parts[0], parts[1])
+    send_group_send(session, username, parts[0], parts[1])
 
 
-def _send_slash_group(sock: socket.socket, username: str, line: str) -> None:
+def _send_slash_group(session: Session, username: str, line: str) -> None:
     parts = line.split()
     if len(parts) == 3 and parts[1] == "create":
-        send_group_create(sock, username, parts[2])
+        send_group_create(session, username, parts[2])
         return
     if len(parts) == 4 and parts[1] == "add":
-        send_group_add(sock, username, parts[2], parts[3])
+        send_group_add(session, username, parts[2], parts[3])
         return
     if len(parts) == 3 and parts[1] == "leave":
-        send_group_leave(sock, username, parts[2])
+        send_group_leave(session, username, parts[2])
         return
     print("usage: /group create NAME", flush=True)
     print("usage: /group add NAME MEMBER", flush=True)
     print("usage: /group leave NAME", flush=True)
 
 
-def _send_file_command(sock: socket.socket, username: str, line: str) -> None:
+def _send_file_command(session: Session, username: str, line: str) -> None:
     """``/file Bob C:\\homework\\notes.txt`` sends that file to Bob."""
     parts = line.split(maxsplit=2)
     if len(parts) < 3 or parts[1] == "" or parts[2] == "":
         print("usage: /file RECEIVER PATH", flush=True)
         return
     try:
-        send_file(sock, username, parts[1], parts[2])
+        send_file(session, username, parts[1], parts[2])
     except (ValueError, FileNotFoundError) as exc:
         print(exc, flush=True)
 

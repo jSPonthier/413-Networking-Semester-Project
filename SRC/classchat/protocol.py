@@ -51,8 +51,8 @@ def direct_message(sender: str, receiver: str, text: str, status: str = "1") -> 
     }
 
 
-def encode(message: dict) -> bytes:
-    """Return one frame: 4-byte big-endian length, then UTF-8 JSON."""
+def json_bytes(message: dict) -> bytes:
+    """UTF-8 JSON for one object, without the length prefix."""
     if not isinstance(message, dict):
         raise ProtocolError("message must be a JSON object")
     try:
@@ -61,7 +61,27 @@ def encode(message: dict) -> bytes:
         raise ProtocolError("message is not JSON-serializable") from exc
     if len(body) > 0xFFFFFFFF:
         raise ProtocolError("message is longer than a 4-byte length can declare")
+    return body
+
+
+def encode(message: dict) -> bytes:
+    """Return one frame: 4-byte big-endian length, then UTF-8 JSON."""
+    body = json_bytes(message)
     return _HEADER.pack(len(body)) + body
+
+
+def write_body(sock: socket.socket, body: bytes) -> None:
+    """Write one frame whose body is already bytes. The body may be ciphertext."""
+    if len(body) > 0xFFFFFFFF:
+        raise ProtocolError("message is longer than a 4-byte length can declare")
+    sock.sendall(_HEADER.pack(len(body)) + body)
+
+
+def read_body(sock: socket.socket) -> bytes:
+    """Read one frame body. The caller decrypts it when the session is up."""
+    header = _recv_exact(sock, HEADER_LENGTH)
+    (length,) = _HEADER.unpack(header)
+    return _recv_exact(sock, length)
 
 
 def decode(body: bytes) -> dict:
@@ -76,21 +96,42 @@ def decode(body: bytes) -> dict:
 
 
 def send_message(sock: socket.socket, message: dict) -> None:
-    """Write one full frame. ``sendall`` finishes a partial send."""
-    sock.sendall(encode(message))
+    """Write one plaintext JSON frame. ``sendall`` finishes a partial send."""
+    write_body(sock, json_bytes(message))
 
 
 def read_message(sock: socket.socket) -> dict:
-    """Read one frame. Loop until the declared number of bytes is in hand.
+    """Read one plaintext JSON frame.
 
     This does not read past that frame, so the next message stays in the
     socket buffer. A closed connection before the frame is complete raises
     ``ProtocolError`` instead of returning a partial object.
     """
-    header = _recv_exact(sock, HEADER_LENGTH)
-    (length,) = _HEADER.unpack(header)
-    body = _recv_exact(sock, length)
-    return decode(body)
+    return decode(read_body(sock))
+
+
+class BodyReader:
+    """Turn arbitrary ``recv`` chunks into whole frame bodies.
+
+    The body is not parsed. A short read stays buffered and is not returned.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    def feed(self, data: bytes) -> list[bytes]:
+        if data:
+            self._buffer.extend(data)
+        bodies: list[bytes] = []
+        while len(self._buffer) >= HEADER_LENGTH:
+            (length,) = _HEADER.unpack_from(self._buffer, 0)
+            frame_end = HEADER_LENGTH + length
+            if len(self._buffer) < frame_end:
+                break
+            body = bytes(self._buffer[HEADER_LENGTH:frame_end])
+            del self._buffer[:frame_end]
+            bodies.append(body)
+        return bodies
 
 
 class MessageReader:

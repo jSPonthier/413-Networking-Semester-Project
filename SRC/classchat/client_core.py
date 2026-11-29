@@ -12,16 +12,23 @@ import os
 import socket
 from pathlib import Path
 
+from .crypto import decrypt, encrypt, generate_rsa, unwrap_aes_key
 from .protocol import (
     ACK,
+    ERROR,
     FILE,
     GROUP,
+    KEY_EXCHANGE,
     REGISTER,
     MessageReader,
     ProtocolError,
+    decode,
     direct_message,
+    json_bytes,
+    read_body,
     read_message,
     send_message,
+    write_body,
 )
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -39,6 +46,73 @@ def connect(host: str, port: int) -> socket.socket:
     return sock
 
 
+class Session:
+    """One connection: the socket, the RSA private key, and the AES key."""
+
+    def __init__(self, sock: socket.socket, private_key: object, public_pem: str) -> None:
+        self.sock = sock
+        self._private = private_key
+        self._public_pem = public_pem
+        self.aes_key: bytes | None = None
+
+    def register(self, username: str) -> dict:
+        """Plaintext register, then key exchange, then the registration ack.
+
+        An ``error`` is returned with ``aes_key`` still unset so the caller can
+        try another name on this same session. After an ack, ``send`` and
+        ``receive`` use ciphertext.
+        """
+        send_message(
+            self.sock,
+            {"type": REGISTER, "username": username, "public_key": self._public_pem},
+        )
+        first = read_message(self.sock)
+        if first.get("type") == ERROR:
+            return first
+        if first.get("type") != KEY_EXCHANGE:
+            raise ProtocolError("expected key_exchange")
+        wrapped = first.get("key")
+        if not isinstance(wrapped, str):
+            raise ProtocolError("invalid key exchange")
+        try:
+            unwrapped = unwrap_aes_key(self._private, wrapped)
+        except ValueError as exc:
+            raise ProtocolError("invalid key exchange") from exc
+        ack = read_message(self.sock)
+        if ack.get("type") != ACK:
+            raise ProtocolError("expected ack")
+        self.aes_key = unwrapped
+        return ack
+
+    def send(self, message: dict) -> None:
+        """Write one object. Ciphertext after the registration ack."""
+        if self.aes_key is None:
+            send_message(self.sock, message)
+            return
+        write_body(self.sock, encrypt(self.aes_key, json_bytes(message)))
+
+    def receive(self) -> dict:
+        """Read one object. Ciphertext after the registration ack."""
+        return self.open_body(read_body(self.sock))
+
+    def open_body(self, body: bytes) -> dict:
+        """Decrypt one complete body when the AES key is set, then parse JSON."""
+        if self.aes_key is None:
+            return decode(body)
+        return decode(decrypt(self.aes_key, body))
+
+
+def open_session(host: str, port: int) -> Session:
+    """Connect and generate an RSA key pair. Nothing is sent."""
+    sock = connect(host, port)
+    try:
+        private_key, public_pem = generate_rsa()
+    except Exception:
+        sock.close()
+        raise
+    return Session(sock, private_key, public_pem)
+
+
 def receive_ack(sock: socket.socket) -> dict:
     """Read the server's first frame. It must be an acknowledgement."""
     message = read_message(sock)
@@ -52,50 +126,48 @@ def send_register(sock: socket.socket, username: str) -> None:
     send_message(sock, {"type": REGISTER, "username": username})
 
 
-def send_text(sock: socket.socket, sender: str, receiver: str, text: str) -> None:
+def send_text(session: Session, sender: str, receiver: str, text: str) -> None:
     """Frame one direct message. The names and the text come from the caller."""
-    send_message(sock, direct_message(sender, receiver, text))
+    session.send(direct_message(sender, receiver, text))
 
 
-def send_group_create(sock: socket.socket, sender: str, group: str) -> None:
+def send_group_create(session: Session, sender: str, group: str) -> None:
     """Ask the server to create ``group`` with ``sender`` as its first member."""
-    send_message(sock, {"type": GROUP, "action": "create", "group": group, "sender": sender})
+    session.send({"type": GROUP, "action": "create", "group": group, "sender": sender})
 
 
-def send_group_add(sock: socket.socket, sender: str, group: str, member: str) -> None:
+def send_group_add(session: Session, sender: str, group: str, member: str) -> None:
     """Ask the server to add ``member`` to ``group``. ``member`` may be offline."""
-    send_message(
-        sock,
+    session.send(
         {
             "type": GROUP,
             "action": "add",
             "group": group,
             "member": member,
             "sender": sender,
-        },
+        }
     )
 
 
-def send_group_leave(sock: socket.socket, sender: str, group: str) -> None:
+def send_group_leave(session: Session, sender: str, group: str) -> None:
     """Ask the server to remove ``sender`` from ``group``."""
-    send_message(sock, {"type": GROUP, "action": "leave", "group": group, "sender": sender})
+    session.send({"type": GROUP, "action": "leave", "group": group, "sender": sender})
 
 
-def send_group_send(sock: socket.socket, sender: str, group: str, text: str) -> None:
+def send_group_send(session: Session, sender: str, group: str, text: str) -> None:
     """Frame one group message. The server copies it to every online member."""
-    send_message(
-        sock,
+    session.send(
         {
             "type": GROUP,
             "action": "send",
             "group": group,
             "sender": sender,
             "text": text,
-        },
+        }
     )
 
 
-def send_file(sock: socket.socket, sender: str, receiver: str, path: str) -> None:
+def send_file(session: Session, sender: str, receiver: str, path: str) -> None:
     """Send every chunk of ``path``. A file over the cap is not started.
 
     ``FileNotFoundError`` propagates. A file larger than ``MAX_FILE_BYTES``
@@ -120,8 +192,7 @@ def send_file(sock: socket.socket, sender: str, receiver: str, path: str) -> Non
         pieces = [b""]
     count = len(pieces)
     for index, piece in enumerate(pieces):
-        send_message(
-            sock,
+        session.send(
             {
                 "type": FILE,
                 "sender": sender,
@@ -131,7 +202,7 @@ def send_file(sock: socket.socket, sender: str, receiver: str, path: str) -> Non
                 "index": index,
                 "count": count,
                 "text": base64.standard_b64encode(piece).decode("ascii"),
-            },
+            }
         )
 
 

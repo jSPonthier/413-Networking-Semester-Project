@@ -10,16 +10,16 @@ from tkinter import filedialog, scrolledtext, ttk
 
 from .client_core import (
     IncomingFiles,
-    connect,
-    receive,
+    Session,
+    open_session,
     send_file,
     send_group_add,
     send_group_create,
     send_group_leave,
     send_group_send,
-    send_register,
     send_text,
 )
+from .crypto import DecryptError
 from .protocol import ACK, DIRECT, ERROR, FILE, GROUP, OFFLINE, ProtocolError
 from .server import add_log_listener, online_names, serve
 
@@ -32,6 +32,7 @@ class ClientApp:
         self.host = host
         self.port = port
         self.sock = None
+        self.session: Session | None = None
         self.username = ""
         self._connecting = False
         self._receiving = False
@@ -101,7 +102,7 @@ class ClientApp:
         threading.Thread(target=self._connect_worker, name="connect", daemon=True).start()
 
     def send(self) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         receiver = self.recipient_var.get().strip()
         text = self.message_var.get().strip()
@@ -110,7 +111,7 @@ class ClientApp:
             return
         try:
             with self._send_lock:
-                send_text(self.sock, self.username, receiver, text)
+                send_text(self.session, self.username, receiver, text)
         except OSError as exc:
             self.status_var.set(str(exc))
             return
@@ -118,7 +119,7 @@ class ClientApp:
         self.message_var.set("")
 
     def create_group(self) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         group = self.group_var.get().strip()
         if group == "" or any(character.isspace() for character in group):
@@ -126,12 +127,12 @@ class ClientApp:
             return
         try:
             with self._send_lock:
-                send_group_create(self.sock, self.username, group)
+                send_group_create(self.session, self.username, group)
         except OSError as exc:
             self.status_var.set(str(exc))
 
     def choose_file(self) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         receiver = self.recipient_var.get().strip()
         if receiver == "":
@@ -153,6 +154,7 @@ class ClientApp:
             self._after_id = None
         sock = self.sock
         self.sock = None
+        self.session = None
         if sock is not None:
             try:
                 sock.close()
@@ -162,13 +164,14 @@ class ClientApp:
 
     def _connect_worker(self) -> None:
         try:
-            if self.sock is None:
-                self.sock = connect(self.host, self.port)
-            send_register(self.sock, self.username)
-            reply = receive(self.sock)
+            if self.session is None:
+                self.session = open_session(self.host, self.port)
+                self.sock = self.session.sock
+            reply = self.session.register(self.username)
         except (ProtocolError, OSError) as exc:
             sock = self.sock
             self.sock = None
+            self.session = None
             if sock is not None:
                 try:
                     sock.close()
@@ -179,10 +182,12 @@ class ClientApp:
         self.events.put(("register_reply", reply))
 
     def _receive_loop(self) -> None:
-        sock = self.sock
+        session = self.session
         try:
-            while sock is not None and sock is self.sock:
-                self.events.put(("incoming", receive(sock)))
+            while session is not None and session is self.session:
+                self.events.put(("incoming", session.receive()))
+        except DecryptError:
+            self.events.put(("rejected", "message rejected"))
         except (ProtocolError, OSError):
             self.events.put(("closed", "disconnected"))
 
@@ -204,6 +209,11 @@ class ClientApp:
                 self._on_incoming(payload)
             elif kind == "file_status":
                 self.status_var.set(payload)
+            elif kind == "rejected":
+                self._receiving = False
+                self._set_chat_enabled(False)
+                self.status_var.set(payload)
+                self._drop_socket()
             elif kind == "closed":
                 self._receiving = False
                 self._set_chat_enabled(False)
@@ -226,6 +236,16 @@ class ClientApp:
             text = "register failed"
         self.status_var.set(text)
         self.connect_button.configure(state="normal")
+
+    def _drop_socket(self) -> None:
+        sock = self.sock
+        self.sock = None
+        self.session = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def _on_incoming(self, message: dict) -> None:
         if message.get("type") == GROUP:
@@ -263,10 +283,10 @@ class ClientApp:
     def _send_file_worker(self, receiver: str, path: str) -> None:
         try:
             with self._send_lock:
-                sock = self.sock
-                if sock is None:
+                session = self.session
+                if session is None:
                     raise OSError("disconnected")
-                send_file(sock, self.username, receiver, path)
+                send_file(session, self.username, receiver, path)
         except (ValueError, OSError) as exc:
             self.events.put(("file_status", str(exc)))
             return
@@ -302,29 +322,29 @@ class ClientApp:
             window.destroy()
 
     def add_member(self, group: str, member: str) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         try:
             with self._send_lock:
-                send_group_add(self.sock, self.username, group, member)
+                send_group_add(self.session, self.username, group, member)
         except OSError as exc:
             self.status_var.set(str(exc))
 
     def leave_group(self, group: str) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         try:
             with self._send_lock:
-                send_group_leave(self.sock, self.username, group)
+                send_group_leave(self.session, self.username, group)
         except OSError as exc:
             self.status_var.set(str(exc))
 
     def send_group(self, group: str, text: str) -> None:
-        if self.sock is None or not self._receiving:
+        if self.session is None or not self._receiving:
             return
         try:
             with self._send_lock:
-                send_group_send(self.sock, self.username, group, text)
+                send_group_send(self.session, self.username, group, text)
         except OSError as exc:
             self.status_var.set(str(exc))
 
