@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import sys
 import threading
+from collections.abc import Callable
 
 from .protocol import ACK, DIRECT, ERROR, REGISTER, ProtocolError, read_message, send_message
 
@@ -27,6 +28,28 @@ class _Client:
 _clients: dict[socket.socket, _Client] = {}
 _by_name: dict[str, _Client] = {}
 _clients_lock = threading.Lock()
+_log_listeners: list[Callable[[str], None]] = []
+_log_listeners_lock = threading.Lock()
+
+
+def add_log_listener(listener: Callable[[str], None]) -> None:
+    """Receive each server log line. The callback must not call this module."""
+    with _log_listeners_lock:
+        _log_listeners.append(listener)
+
+
+def online_names() -> list[str]:
+    """Usernames that have registered and not yet left."""
+    with _clients_lock:
+        return sorted(_by_name)
+
+
+def _log(line: str) -> None:
+    print(line, flush=True)
+    with _log_listeners_lock:
+        listeners = list(_log_listeners)
+    for listener in listeners:
+        listener(line)
 
 
 def serve(host: str, port: int) -> None:
@@ -48,11 +71,11 @@ def serve(host: str, port: int) -> None:
         listening.bind((host, port))
         listening.listen(LISTEN_BACKLOG)
     except OSError as exc:
-        print(exc, flush=True)
+        _log(str(exc))
         listening.close()
         raise SystemExit(1) from exc
 
-    print(f"listening on {host}:{port}", flush=True)
+    _log(f"listening on {host}:{port}")
     try:
         while True:
             try:
@@ -89,7 +112,7 @@ def serve(host: str, port: int) -> None:
 def _register(conn: socket.socket, address: tuple) -> None:
     with _clients_lock:
         _clients[conn] = _Client(conn, address)
-        print(f"client joined from {address}", flush=True)
+        _log(f"client joined from {address}")
 
 
 def _handle_client(conn: socket.socket, address: tuple) -> None:
@@ -150,7 +173,7 @@ def _claim_name(conn: socket.socket, username: str) -> str | None:
             return "username taken"
         client.username = username
         _by_name[username] = client
-        print(f"{username} registered", flush=True)
+        _log(f"{username} registered")
         return None
 
 
@@ -166,21 +189,21 @@ def _relay(conn: socket.socket, message: dict) -> None:
     receiver = _as_text(message.get("receiver", ""))
     if receiver.strip() == "":
         _send(origin, _error("receiver is blank"))
-        print(f"{sender} to (blank) failed", flush=True)
+        _log(f"{sender} to (blank) failed")
         return
     with _clients_lock:
         target = _by_name.get(receiver)
     if target is None:
         _send(origin, _error("receiver is not online"))
-        print(f"{sender} to {receiver} failed", flush=True)
+        _log(f"{sender} to {receiver} failed")
         return
     try:
         _send(target, message)
     except OSError:
-        print(f"{sender} to {receiver} failed", flush=True)
+        _log(f"{sender} to {receiver} failed")
         _send(origin, _error("receiver is not online"))
         return
-    print(f"{sender} to {receiver}", flush=True)
+    _log(f"{sender} to {receiver}")
 
 
 def _forget(conn: socket.socket, address: tuple) -> None:
@@ -191,9 +214,9 @@ def _forget(conn: socket.socket, address: tuple) -> None:
         if client.username is not None and _by_name.get(client.username) is client:
             del _by_name[client.username]
         username = client.username
-        print(f"client left from {address}", flush=True)
+        _log(f"client left from {address}")
         if username is not None:
-            print(f"{username} left", flush=True)
+            _log(f"{username} left")
     with client.send_lock:
         try:
             conn.close()

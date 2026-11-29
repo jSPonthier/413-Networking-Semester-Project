@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from classchat.cli import run
+from classchat.gui import run_client, run_server
 from classchat.server import serve
 
 
@@ -29,13 +30,18 @@ def main(argv: list[str] | None = None) -> None:
     for subparser in (server_parser, client_parser):
         subparser.add_argument("--host", required=True)
         subparser.add_argument("--port", required=True, type=_port)
-    client_parser.add_argument("--gui", action="store_true")
+        subparser.add_argument("--gui", action="store_true")
 
     args = parser.parse_args(argv)
     if args.role == "server":
-        serve(args.host, args.port)
+        if args.gui:
+            run_server(args.host, args.port)
+        else:
+            serve(args.host, args.port)
+    elif args.gui:
+        run_client(args.host, args.port)
     else:
-        run(args.host, args.port, gui=args.gui)
+        run(args.host, args.port)
 
 
 if __name__ == "__main__":
