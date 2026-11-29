@@ -20,6 +20,13 @@ python SRC/main.py server --host 0.0.0.0 --port 5050
 python SRC/main.py client --host 127.0.0.1 --port 5050
 ```
 
-A line typed in the client is printed by the server, and the reply is printed by the client. Start one server, then a client in each terminal that should join. A reply is delivered only to the client that sent the line. The client waits in `select`, so a server message can be printed while a line is still unfinished, and the process stays idle until the socket or the keyboard has data. `epoll` is not available on Windows. `--gui` is reserved for Stage 5.
+A line names a receiver and a message, and the server forwards that message. Start one server, then a client in each terminal. At `username:` type a one-word name. Then type a receiver and a message:
+
+```text
+username: Alice
+Bob Hi, do you know how TCP works?
+```
+
+Bob's client prints that message. An unknown name prints an error on Alice's client. The server log shows `sender to receiver` both when the message is delivered and when it is not. The client waits in `select`, so a server message can be printed while a line is still unfinished, and the process stays idle until the socket or the keyboard has data. `epoll` is not available on Windows. `--gui` is reserved for Stage 5.
 
 Screenshots and a technical report are required before this project can be graded. Those will be added as the later stages in [stages.md](Stages/stages.md) are implemented.

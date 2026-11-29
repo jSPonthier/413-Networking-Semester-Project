@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import socket
 
-from .protocol import ACK, MessageReader, ProtocolError, direct_message, read_message, send_message
+from .protocol import ACK, REGISTER, MessageReader, ProtocolError, direct_message, read_message, send_message
 
 
 def connect(host: str, port: int) -> socket.socket:
@@ -30,9 +30,14 @@ def receive_ack(sock: socket.socket) -> dict:
     return message
 
 
-def send_text(sock: socket.socket, text: str) -> None:
-    """Frame one typed line. Names are filled in by a later stage."""
-    send_message(sock, direct_message("", "", text))
+def send_register(sock: socket.socket, username: str) -> None:
+    """Send the username the user typed."""
+    send_message(sock, {"type": REGISTER, "username": username})
+
+
+def send_text(sock: socket.socket, sender: str, receiver: str, text: str) -> None:
+    """Frame one direct message. The names and the text come from the caller."""
+    send_message(sock, direct_message(sender, receiver, text))
 
 
 def receive(sock: socket.socket) -> dict:

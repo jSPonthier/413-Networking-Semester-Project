@@ -8,8 +8,8 @@ import socket
 import sys
 import threading
 
-from .client_core import connect, recv_ready, receive_ack, send_text
-from .protocol import MessageReader, ProtocolError
+from .client_core import connect, recv_ready, receive, send_register, send_text
+from .protocol import ACK, DIRECT, MessageReader, ProtocolError
 
 
 def run(host: str, port: int, gui: bool = False) -> None:
@@ -26,19 +26,37 @@ def run(host: str, port: int, gui: bool = False) -> None:
 
     try:
         try:
-            ack = receive_ack(sock)
+            username = _register_username(sock)
         except (ProtocolError, OSError) as exc:
             print(exc, flush=True)
             raise SystemExit(1) from exc
-        print(ack.get("text", ""), flush=True)
-        _select_loop(sock)
+        print("receiver message:", flush=True)
+        _select_loop(sock, username)
     except KeyboardInterrupt:
         return
     finally:
         sock.close()
 
 
-def _select_loop(sock: socket.socket) -> None:
+def _register_username(sock: socket.socket) -> str:
+    """Ask for a one-word name until the server accepts it."""
+    while True:
+        try:
+            username = input("username: ").strip()
+        except EOFError:
+            raise SystemExit(1) from None
+        if username == "" or any(character.isspace() for character in username):
+            print("username must be one word", flush=True)
+            continue
+        send_register(sock, username)
+        reply = receive(sock)
+        if reply.get("type") == ACK:
+            print(reply.get("text", ""), flush=True)
+            return username
+        _print_message(reply)
+
+
+def _select_loop(sock: socket.socket, username: str) -> None:
     """Block in select until the server socket or the stdin socket is ready.
 
     Winsock select cannot wait on the console (WinError 10038), so a helper
@@ -74,7 +92,11 @@ def _select_loop(sock: socket.socket) -> None:
                         pending.extend(chunk)
                     lines, quit_now = _take_lines(pending, encoding)
                     for line in lines:
-                        send_text(sock, line)
+                        receiver, text = _split_command(line)
+                        if receiver is None or text is None:
+                            print("usage: receiver message", flush=True)
+                            continue
+                        send_text(sock, username, receiver, text)
                     if quit_now or not chunk:
                         quit_after = True
             if quit_after:
@@ -126,8 +148,18 @@ def _take_lines(pending: bytearray, encoding: str) -> tuple[list[str], bool]:
         lines.append(text)
 
 
+def _split_command(line: str) -> tuple[str, str] | tuple[None, None]:
+    """Split ``Bob hello there`` into a receiver and the rest of the line."""
+    parts = line.split(maxsplit=1)
+    if len(parts) < 2 or parts[0] == "" or parts[1] == "":
+        return None, None
+    return parts[0], parts[1]
+
+
 def _print_message(message: dict) -> None:
-    if "text" in message:
+    if message.get("type") == DIRECT:
+        print(f"{message.get('sender', '')}: {message.get('text', '')}", flush=True)
+    elif "text" in message:
         print(message["text"], flush=True)
     else:
         print(message, flush=True)
