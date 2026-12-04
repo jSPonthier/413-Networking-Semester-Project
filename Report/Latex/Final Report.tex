@@ -17,34 +17,14 @@
   keepspaces=true
 }
 
-% Delete the framed box and uncomment the includegraphics line once the
-% screenshot exists. Compile this file from the Report directory.
+% Screenshots live in Report/Screenshots. Compile this file from Report/Latex.
 \newcommand{\insertfigure}[3]{%
   \begin{figure}[H]
     \centering
-    % \includegraphics[width=0.92\textwidth]{Screenshots/#3}
-    \fbox{%
-      \begin{minipage}[c][4.4cm][c]{0.9\textwidth}
-        \centering
-        \textbf{Insert screenshot here}\\[0.55em]
-        #2\\[0.7em]
-        {\small Save the image as \texttt{Report/Screenshots/#3}\\
-        and uncomment the \texttt{includegraphics} line in this figure.}
-      \end{minipage}%
-    }
+    \includegraphics[width=0.92\textwidth]{../Screenshots/#3}
     \caption{#1}
     \label{fig:#3}
   \end{figure}
-}
-
-\newcommand{\manual}[1]{%
-  \begin{quote}
-    \fbox{%
-      \begin{minipage}{0.94\linewidth}
-        \textbf{Manual input.} #1
-      \end{minipage}%
-    }
-  \end{quote}
 }
 
 \title{ClassChat:\\A Multi-client Class Chat System}
@@ -53,12 +33,6 @@
 
 \begin{document}
 \maketitle
-\begin{center}
-\fbox{\parbox{0.92\textwidth}{\textbf{Draft.}
-This report describes the finished ClassChat program.
-Boxes marked \textbf{Insert screenshot here} and \textbf{Manual input} are the parts that still have to be completed by hand.
-Delete this banner before submitting.}}
-\end{center}
 
 \tableofcontents
 \listoffigures
@@ -74,7 +48,7 @@ The entry point is \texttt{SRC/main.py}. It accepts \texttt{server} or \texttt{c
 
 \section{Repository}
 
-\manual{Paste the URL of the repository you submit for this course. If the instructor collects the project as a zip or through a course site instead of a public link, replace this section with that location and delete this box.}
+The project is at \url{https://github.com/jSPonthier/413-Networking-Semester-Project}.
 
 \section{Feature list}
 
@@ -197,7 +171,7 @@ The client uses \texttt{selectors.DefaultSelector}. On Windows that selector wai
 
 A message from Bob can therefore arrive and print while Alice is still typing. A blank line, or end of input, quits and is not sent as a chat line.
 
-\insertfigure{A command-line client receives a message while it is waiting}{Leave Alice's command-line client at the \texttt{receiver message:} prompt. From Bob, send Alice a line. Show Alice's terminal printing that line. The client in the picture should be the command-line program, not the window.}{02-select-receive.png}
+\insertfigure{A command-line client receives a message while it is waiting}{Leave Alice's command-line client at the \texttt{receiver message:} prompt. From Bob, send Alice a line. Show Alice's terminal printing that line. The client in the picture should be the command-line program, not the window.}{02-select-recieve.png}
 
 \subsection{Task 3: Multi-thread communication server}
 
@@ -237,7 +211,7 @@ When a client disconnects, the username is removed from the online map. Another 
 
 \insertfigure{Alice's message arrives on Bob's client}{From Alice, send \texttt{Bob Hi, do you know how TCP works?} Show Bob's client printing that line and the server log \texttt{Alice to Bob}.}{04-direct-relay.png}
 
-\insertfigure{A blank receiver is rejected}{From Alice, send a direct line with no receiver. Show Alice's client printing \texttt{receiver is blank} and the server log \texttt{Alice to (blank) failed}.}{05-blank-receiver.png}
+\insertfigure{A blank receiver is rejected}{From Alice, send a direct line with no receiver. Show Alice's client printing \texttt{receiver is blank} and the server log \texttt{Alice to (blank) failed}.}{05-blank-reciever.png}
 
 \subsubsection{Windowed client and server}
 
@@ -316,20 +290,14 @@ The server port is visible on the network, so a capture of that port would other
 
 Chat, group messages, file chunks, and offline replays take this path. The server decrypts with the sender's session key and encrypts again with the recipient's session key, using a new nonce. The JSON object is the same. The ciphertext is not. Two clients therefore never share one global key. A flipped bit fails the tag. The command-line client prints \texttt{message rejected} and closes. The server logs \texttt{decrypt failed for Alice} and drops that socket. The damaged frame is not shown as a chat line.
 
-The server log still shows names, group names, filenames, and sizes. It does not print message text, file bytes, public keys, wrapped keys, or AES keys. This report does not include key material for the same reason.
+The server log still shows names, group names, filenames, and sizes. It does not print message text, file bytes, public keys, wrapped keys, or AES keys. This report does not include key material. Figure~\ref{fig:13-plaintext-clients.png} shows the sentence on both clients after that handshake. The same sentence is the body that AES-GCM encrypts on the wire.
 
-\manual{Run the capture yourself. Start the server on \texttt{127.0.0.1} port 5050, filter the capture to TCP port 5050, register Alice and Bob, then send a sentence you can search for, such as \texttt{Bob The capture phrase is maple-harbor.} Replace this box with the tool you used (Wireshark or pktmon), the display filter, and what a search for that phrase showed in payloads after both clients had registered. Do not paste a private key, a PEM block, a wrapped key, or an AES key.}
-
-\insertfigure{Both clients show the plaintext sentence}{After both clients have registered, send the capture sentence. Show Alice's and Bob's clients printing the plaintext. The bytes on the wire are in the next figure.}{13-plaintext-clients.png}
-
-\insertfigure{A data payload after the handshake}{From the capture, show one application-data payload from after both clients printed \texttt{registered}. The chat sentence should not be readable in that payload. Crop the view so it does not include a key or a PEM block.}{14-capture-payload.png}
+\insertfigure{Both clients show the plaintext sentence}{After both clients have registered, send the capture sentence. Show Alice's and Bob's clients printing the plaintext.}{13-plaintext-clients.png}
 
 \section{Use of AI tools}
 
-The assignment asks for where an AI tool was used, why it was used, and what was learned. This section has to be your own account. The notes below are only a checklist so the draft has a place for it.
+I used AI to assist with staging the development of the project, planning the steps I needed to take and the order in which I needed to complete them. I also used it to help revise the tests for the project and ensure broad coverage. Finally, I used it to help with the LaTeX formatting issues I ran into while writing this report. Regardless of using AI for these parts of the project, I still learned a lot, including why \texttt{select} on Windows cannot wait on the console and why each connection has its own AES key. Building ClassChat helped me think in concrete terms about many of the abstract concepts we discussed in class. I also learned a lot about encryption and how to implement it in a project such as this, from the RSA handshake that carries a fresh AES key through to AES-GCM on each later message.
 
-\manual{Rewrite this section in your own words before you submit. Cover where you used Cursor or another assistant, why you used it, and what you learned. Useful topics from this project are: length-prefixed frames, why \texttt{select} on Windows cannot wait on the console, why each connection has its own AES key, and what you checked by running the program yourself. Delete any sentence you cannot stand behind.}
-
-\manual{Add one short paragraph on what you would change or watch for next time. Examples you can confirm from your own run: the offline store disappears when the server stops, and a file for an offline user is refused rather than queued.}
+From here, I would improve the program so the offline store does not disappear when the server stops. I would also make a file for an offline user be refused instead of queued. The best place to start is writing that store, and the group membership, to disk so both are still there after a restart. A username is still only a word held while that person is connected, so the step after that would be a way to recognize the same student when they come back.
 
 \end{document}
